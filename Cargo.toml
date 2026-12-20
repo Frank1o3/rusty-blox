@@ -12,23 +12,23 @@
 
 [dependencies]
     gtk4={version="0.11.5", features=["v4_10"]}
-    http="1.5.0"
-    libc="0.2.191"
+    http="1.6.0"
+    libc="0.2.192"
     libloading="0.9.1"
     quick-xml="0.42.0"
     ring="0.17.14"
     roblox-logging={path="roblox-runtime/crates/logging"}
     roblox-runtime={path="roblox-runtime"}
-    serde={version="1.0.229", features=["derive"]}
-    serde_json="1.0.154"
-    sha2="0.11.2"
-    ureq="3.5.2"
+    serde={version="1.0.230", features=["derive"]}
+    serde_json="1.0.157"
+    sha2="0.11.3"
+    ureq="3.6.0"
     wayland-backend={version="0.3.17", features=["client_system"]}
     wayland-client="0.31.15"
     webkit6="0.6.1"
     winit="0.30.13"
-    zbus="6.4.0"
-    zip={version="9.9.0", default-features=false, features=["deflate"]}
+    zbus="6.8.0"
+    zip={version="9.10.0", default-features=false, features=["deflate"]}
     zstd="0.14.5"
 
 [profile.release]
