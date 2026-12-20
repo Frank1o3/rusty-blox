@@ -230,8 +230,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("managed installation directory has no parent")?;
     let data_dir = client_root.join("data");
     let cache_dir = client_root.join("cache");
+    let shader_dir = client_root.join("shaders");
+    let shader_pack_root = client_root.join("shaderpacks");
     std::fs::create_dir_all(&data_dir)?;
     std::fs::create_dir_all(&cache_dir)?;
+    std::fs::create_dir_all(shader_pack_root.join("opengl"))?;
+    std::fs::create_dir_all(shader_pack_root.join("vulkan"))?;
+    roblox_runtime::graphics::set_shader_capture_dir(&shader_dir);
+    roblox_runtime::graphics::set_shader_capture_enabled(user_settings.vulkan_shader_capture);
+    let opengl_pack = (!user_settings.opengl_shader_pack.is_empty()).then(|| {
+        shader_pack_root
+            .join("opengl")
+            .join(&user_settings.opengl_shader_pack)
+    });
+    let vulkan_pack = (!user_settings.vulkan_shader_pack.is_empty()).then(|| {
+        shader_pack_root
+            .join("vulkan")
+            .join(&user_settings.vulkan_shader_pack)
+    });
+    for error in roblox_runtime::graphics::configure_shader_packs(
+        opengl_pack.as_deref(),
+        vulkan_pack.as_deref(),
+    ) {
+        eprintln!("Shader pack disabled: {error}");
+    }
 
     let config = roblox_runtime::RuntimeConfig {
         apk_paths: imported.apk_paths,

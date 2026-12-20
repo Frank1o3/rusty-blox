@@ -97,6 +97,45 @@ can be set to off (0), on (1), or adaptive (-1, if the host driver supports it).
 These settings apply on the next launch. The General tab also has independent
 log category checkboxes for base, runtime, JNI/JNI VM, linker, stubs, input,
 WebView, and session messages. Base and runtime messages are enabled by default.
+The General tab can enable shader capture at startup. While Roblox runs,
+press **F8** to toggle capture; the window title shows whether it is active.
+Vulkan shader modules are saved as raw SPIR-V files in
+`~/.local/share/rusty-blox/shaders` (or `$XDG_DATA_HOME/rusty-blox/shaders`).
+Files use a capture sequence and content hash because Vulkan shader modules do
+not carry Roblox shader names. The binaries are compiled SPIR-V; they do not
+contain the original GLSL/HLSL source or shader replacement behavior.
+On OpenGL ES runs, the same toggle saves the source passed to `glShaderSource`
+as stage-suffixed `.vert`, `.frag`, `.comp`, or related GLSL files, with an
+`opengl-shader-capture.jsonl` index. OpenGL ES source is useful for inspection,
+but may use different semantics and interfaces from the Vulkan shader; it must
+be made Vulkan-compatible before compiling replacement SPIR-V.
+The runtime also writes a per-run `pipeline-capture-*.jsonl` while capture is active. Its
+records connect newly captured module files to successful graphics or compute
+pipelines, including shader stage, entry point, and graphics render-pass handle.
+It also writes `pipeline-usage-*.jsonl` batches with draw, indexed-draw, and
+compute-dispatch counts for submitted command buffers. These counts help rank
+which captured pipelines are exercised; they are not GPU timings and do not
+include the actual images and buffers bound to descriptor sets. Disable capture
+with **F8** after a session to flush the final partial batch. For a useful
+pipeline-to-usage link, enable capture in Settings before starting Roblox, keep
+it on while entering and playing an experience, then press **F8** to stop and
+flush the data.
+Run `python3 tools/analyze_vulkan_shaders.py` to produce decompiled GLSL,
+SPIR-V assembly, reflection JSON for declared inputs/outputs and resources, and
+a ranked static-cost inventory plus `pipeline-usage.csv` in the shader
+directory's `analysis/` folder.
+The ranking counts image reads/samples and writes plus static arithmetic and
+control flow as a triage aid; it is not a GPU timing profile.
+The analyzer requires `spirv-dis` and Khronos `spirv-cross` on `PATH`; pass
+`--spirv-cross /path/to/spirv-cross` if needed.
+This reports declared bindings; it does not yet record the actual descriptor
+images/buffers bound at each draw.
+Shader packs can be placed in `~/.local/share/rusty-blox/shaderpacks/opengl`
+and `~/.local/share/rusty-blox/shaderpacks/vulkan`, then selected in Settings.
+Packs are ZIP files with a `shaderpack.json` manifest and digest-keyed
+replacements. They are loaded in memory and applied when Roblox submits a
+matching shader. See [docs/shaderpacks.md](docs/shaderpacks.md) for the format
+and compatibility requirements. Pack changes apply on the next client launch.
 The WASD option
 lets the most recently pressed key win when opposite directions are held; when
 it is released, a still-held opposite key resumes immediately.

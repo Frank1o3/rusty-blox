@@ -139,8 +139,13 @@ impl ClientApp {
                 )
             })
             .unwrap_or(base);
+        let title = if self.settings.vulkan_shader_capture {
+            "Roblox — shader capture ON (F8 to stop)"
+        } else {
+            "Roblox — shader capture OFF (F8 to start)"
+        };
         let attributes = Window::default_attributes()
-            .with_title("roblox-runtime")
+            .with_title(title)
             .with_resizable(true)
             .with_maximized(false)
             .with_inner_size(size)
@@ -347,6 +352,21 @@ impl winit::application::ApplicationHandler for ClientApp {
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
+                    if code == KeyCode::F8 {
+                        if event.state == ElementState::Pressed {
+                            let enabled = !self.settings.vulkan_shader_capture;
+                            self.settings.vulkan_shader_capture = enabled;
+                            roblox_runtime::graphics::set_shader_capture_enabled(enabled);
+                            if let Some(window) = &self.window {
+                                window.set_title(if enabled {
+                                    "Roblox — shader capture ON (F8 to stop)"
+                                } else {
+                                    "Roblox — shader capture OFF (F8 to start)"
+                                });
+                            }
+                        }
+                        return;
+                    }
                     if event.state == ElementState::Pressed {
                         if self.modifiers.alt_key() && code == KeyCode::F4 {
                             event_loop.exit();

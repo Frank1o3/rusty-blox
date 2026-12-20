@@ -18,11 +18,7 @@ const LOG_CATEGORIES: &[(&str, &str, &str)] = &[
         "JNI / JNI VM",
         "JNI calls, VM registration, and JNI bridge messages",
     ),
-    (
-        "linker",
-        "Linker",
-        "Rust ELF mapping and symbol resolution",
-    ),
+    ("linker", "Linker", "Rust ELF mapping and symbol resolution"),
     (
         "linker-loads",
         "Library loads",
@@ -181,6 +177,56 @@ fn selected_choice_id<'a>(
     choices.get(dropdown.selected() as usize).map(|(id, _)| *id)
 }
 
+fn shader_pack_dropdown(backend: &str, selected_pack: &str) -> (gtk::DropDown, Vec<String>) {
+    let names = crate::client::managed_install_dir()
+        .and_then(|managed| {
+            managed
+                .parent()
+                .map(|root| root.join("shaderpacks").join(backend))
+        })
+        .and_then(|directory| {
+            let mut names = std::fs::read_dir(directory)
+                .ok()?
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if path.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                    {
+                        Some(path.file_name()?.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            names.sort();
+            Some(names)
+        })
+        .unwrap_or_default();
+    let mut values = vec![String::new()];
+    values.extend(names);
+    let labels = values
+        .iter()
+        .map(|name| {
+            if name.is_empty() {
+                "Disabled".to_owned()
+            } else {
+                name.strip_suffix(".zip").unwrap_or(name).to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    let label_refs = labels.iter().map(String::as_str).collect::<Vec<_>>();
+    let dropdown = gtk::DropDown::from_strings(&label_refs);
+    let selected = values
+        .iter()
+        .position(|name| name == selected_pack)
+        .unwrap_or(0);
+    dropdown.set_selected(selected as u32);
+    (dropdown, values)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Settings {
@@ -194,6 +240,9 @@ pub(crate) struct Settings {
     pub vulkan_fps_limit: Option<u32>,
     pub gl_swap_interval: String,
     pub host_libc: bool,
+    pub vulkan_shader_capture: bool,
+    pub opengl_shader_pack: String,
+    pub vulkan_shader_pack: String,
     /// Roblox's in-engine frame target. Kept under its existing JSON key for
     /// compatibility with saved settings from earlier versions.
     pub fps_limit: Option<u32>,
@@ -220,6 +269,9 @@ impl Default for Settings {
             vulkan_fps_limit: None,
             gl_swap_interval: "on".into(),
             host_libc: false,
+            vulkan_shader_capture: false,
+            opengl_shader_pack: String::new(),
+            vulkan_shader_pack: String::new(),
             fps_limit: None,
             session: None,
             log_categories: vec!["base".into(), "runtime".into()],
@@ -260,14 +312,12 @@ pub(crate) fn load() -> Settings {
         .map(|mut settings: Settings| {
             // The linker log toggle used to be saved as "linker-sys"; keep
             // enabling it for profiles saved before the rename.
-            settings
-                .log_categories
-                .retain_mut(|category| {
-                    if category == "linker-sys" {
-                        *category = "linker".to_owned();
-                    }
-                    true
-                });
+            settings.log_categories.retain_mut(|category| {
+                if category == "linker-sys" {
+                    *category = "linker".to_owned();
+                }
+                true
+            });
             settings
         })
         .unwrap_or_default()
@@ -983,6 +1033,30 @@ pub(crate) fn run_ui() -> Result<bool, String> {
         host_libc.set_active(settings.host_libc);
         settings_page.append(&host_libc);
 
+        let vulkan_shader_capture = gtk::CheckButton::with_label(
+            "Capture OpenGL ES shader source and Vulkan SPIR-V when Roblox starts",
+        );
+        vulkan_shader_capture.set_active(settings.vulkan_shader_capture);
+        settings_page.append(&vulkan_shader_capture);
+
+        let shader_pack_root = crate::client::managed_install_dir()
+            .and_then(|managed| managed.parent().map(|root| root.join("shaderpacks")));
+        if let Some(root) = &shader_pack_root {
+            let _ = std::fs::create_dir_all(root.join("opengl"));
+            let _ = std::fs::create_dir_all(root.join("vulkan"));
+        }
+        let (opengl_shader_pack, opengl_shader_pack_names) =
+            shader_pack_dropdown("opengl", &settings.opengl_shader_pack);
+        let (vulkan_shader_pack, vulkan_shader_pack_names) =
+            shader_pack_dropdown("vulkan", &settings.vulkan_shader_pack);
+        let shader_pack_hint = gtk::Label::new(Some(
+            "Put backend-specific .zip packs in shaderpacks/opengl or shaderpacks/vulkan, then restart the client.",
+        ));
+        shader_pack_hint.set_halign(gtk::Align::Start);
+        settings_page.append(&shader_pack_hint);
+        settings_page.append(&labeled("OpenGL ES shader pack", &opengl_shader_pack));
+        settings_page.append(&labeled("Vulkan shader pack", &vulkan_shader_pack));
+
         let gamemode = gtk::CheckButton::with_label("Enable Feral GameMode while Roblox runs");
         gamemode.set_active(settings.gamemode);
         settings_page.append(&gamemode);
@@ -1140,6 +1214,10 @@ pub(crate) fn run_ui() -> Result<bool, String> {
         let window_ref = window.clone();
         let game_fps_for_save = settings.fps_limit;
         let disabled_for_save = disabled_fast_flags.clone();
+        let opengl_shader_pack_for_save = opengl_shader_pack.clone();
+        let opengl_shader_pack_names_for_save = opengl_shader_pack_names.clone();
+        let vulkan_shader_pack_for_save = vulkan_shader_pack.clone();
+        let vulkan_shader_pack_names_for_save = vulkan_shader_pack_names.clone();
         let mode_for_settings = theme_mode.clone();
         let preset_for_settings = theme_preset.clone();
         let accent_for_settings = theme_accent.clone();
@@ -1163,6 +1241,15 @@ pub(crate) fn run_ui() -> Result<bool, String> {
                     .unwrap_or("on")
                     .to_owned(),
                 host_libc: host_libc.is_active(),
+                vulkan_shader_capture: vulkan_shader_capture.is_active(),
+                opengl_shader_pack: opengl_shader_pack_names_for_save
+                    .get(opengl_shader_pack_for_save.selected() as usize)
+                    .cloned()
+                    .unwrap_or_default(),
+                vulkan_shader_pack: vulkan_shader_pack_names_for_save
+                    .get(vulkan_shader_pack_for_save.selected() as usize)
+                    .cloned()
+                    .unwrap_or_default(),
                 fps_limit: game_fps_for_save,
                 session: picker_for_save
                     .selected()
