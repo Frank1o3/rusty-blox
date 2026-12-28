@@ -2,3 +2,4 @@ target/
 rusty-blox.log
 /references/
 third_party/
+.zword/

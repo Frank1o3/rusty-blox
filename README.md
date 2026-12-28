@@ -91,13 +91,17 @@ JNI state are process-global.
 Roblox website server joins are routed through the running client's
 `Game.launch` message. The bridge keeps the place, selected server,
 private-server access, launch data, and join-attempt fields that the client
-recognizes, while dropping the one-time desktop browser ticket. Logs record the
-place and field names only. After Roblox reports an experience start, the host
-reports every 30 seconds until a game-loaded callback includes a nonzero place
-id; Roblox also sends place-zero callbacks for Home/app-shell transitions. Use
-the Roblox client log's `FLog::Network` and `GameJoinLoadTime` records to see
-where the engine-side handshake stopped. The WebView route change follows a
-measured reference-client result; an in-app Home join is a separate path.
+recognizes, drops the one-time desktop browser ticket, and keeps the client's
+`gameInstanceId` field name. Zword analysis found that the previous mapping to
+`gameId` caused the client to reject `Game.launch` with an unexpected-key
+error. Logs record the place and payload keys only, and the corrected WebView
+route needs another live join. After Roblox reports an experience start, the
+host reports every 30 seconds until a game-loaded callback includes a nonzero
+place id; Roblox also sends place-zero callbacks for Home/app-shell transitions.
+Use the Roblox client log's `FLog::Network` and `GameJoinLoadTime` records to see
+where the engine-side handshake stopped. A host publish-return line alone does
+not confirm that Roblox accepted the message; an in-app Home join is a separate
+path.
 
 Engine ELF loading and the primary JavaVM/`JNI_OnLoad` path use Rust. The runtime
 also builds a companion C++ JNI VM and still owns many Android, GameActivity,
