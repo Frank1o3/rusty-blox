@@ -1,9 +1,9 @@
 [package]
+    description="Linux desktop bootstrapper for running the Roblox Android client through roblox-runtime"
     edition="2024"
+    license="GPL-3.0-or-later"
     name="rusty-blox"
     version="0.1.2"
-    description="Linux desktop bootstrapper for running the Roblox Android client through roblox-runtime"
-    license="GPL-3.0-or-later"
 
 [features]
     default=["webview"]
@@ -15,21 +15,21 @@
     http="1.6.0"
     libc="0.2.192"
     libloading="0.9.1"
-    quick-xml="0.42.0"
+    quick-xml="0.43.0"
     ring="0.17.14"
     roblox-logging={path="roblox-runtime/crates/logging"}
     roblox-runtime={path="roblox-runtime"}
     serde={version="1.0.230", features=["derive"]}
     serde_json="1.0.157"
     sha2="0.11.3"
-    ureq="3.6.0"
+    ureq="3.6.1"
     wayland-backend={version="0.3.17", features=["client_system"]}
     wayland-client="0.31.15"
     webkit6="0.6.1"
     winit="0.30.13"
-    zbus="6.8.0"
-    zip={version="9.10.0", default-features=false, features=["deflate"]}
-    zstd="0.14.5"
+    zbus="6.9.0"
+    zip={version="9.10.1", default-features=false, features=["deflate"]}
+    zstd="0.14.6"
 
 [profile.release]
     lto="thin"
