@@ -93,10 +93,11 @@ Roblox website server joins are routed through the running client's
 private-server access, launch data, and join-attempt fields that the client
 recognizes, while dropping the one-time desktop browser ticket. Logs record the
 place and field names only. After Roblox reports an experience start, the host
-reports every 30 seconds if no game-loaded callback arrives; use the Roblox
-client log's `FLog::Network` and `GameJoinLoadTime` records to see where the
-engine-side handshake stopped. The route change follows a measured reference
-client result; a live Roblox join has not yet verified this build.
+reports every 30 seconds until a game-loaded callback includes a nonzero place
+id; Roblox also sends place-zero callbacks for Home/app-shell transitions. Use
+the Roblox client log's `FLog::Network` and `GameJoinLoadTime` records to see
+where the engine-side handshake stopped. The WebView route change follows a
+measured reference-client result; an in-app Home join is a separate path.
 
 Engine ELF loading and the primary JavaVM/`JNI_OnLoad` path use Rust. The runtime
 also builds a companion C++ JNI VM and still owns many Android, GameActivity,
