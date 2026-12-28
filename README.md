@@ -88,6 +88,16 @@ to Roblox's normal login screen. `--settings` is still available to open the
 same launcher explicitly. Only one Roblox process can run at a time because the engine and
 JNI state are process-global.
 
+Roblox website server joins are routed through the running client's
+`Game.launch` message. The bridge keeps the place, selected server,
+private-server access, launch data, and join-attempt fields that the client
+recognizes, while dropping the one-time desktop browser ticket. Logs record the
+place and field names only. After Roblox reports an experience start, the host
+reports every 30 seconds if no game-loaded callback arrives; use the Roblox
+client log's `FLog::Network` and `GameJoinLoadTime` records to see where the
+engine-side handshake stopped. The route change follows a measured reference
+client result; a live Roblox join has not yet verified this build.
+
 Engine ELF loading and the primary JavaVM/`JNI_OnLoad` path use Rust. The runtime
 also builds a companion C++ JNI VM and still owns many Android, GameActivity,
 service, and audio hooks in C++; runtime and client builds therefore still

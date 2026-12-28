@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::host_window::SurfaceOwner;
+use crate::join_watchdog::{JoinWatchEvent, JoinWatchdog};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
@@ -48,6 +50,8 @@ pub(crate) struct ClientApp {
     game_mode: Option<crate::desktop::GameMode>,
     discord_presence: Option<crate::desktop::DiscordPresence>,
     webview: Option<crate::webview::WebViewHost>,
+    join_watchdog: JoinWatchdog,
+    next_join_watchdog_poll: Instant,
 }
 
 impl ClientApp {
@@ -106,6 +110,8 @@ impl ClientApp {
             game_mode: None,
             discord_presence: None,
             webview: None,
+            join_watchdog: JoinWatchdog::default(),
+            next_join_watchdog_poll: Instant::now(),
         }
     }
 
@@ -115,6 +121,30 @@ impl ClientApp {
 }
 
 impl ClientApp {
+    fn observe_join_progress(&mut self) {
+        let now = Instant::now();
+        if now < self.next_join_watchdog_poll {
+            return;
+        }
+        self.next_join_watchdog_poll = now + Duration::from_secs(1);
+        let starts = roblox_runtime::jni::game_activity::experiences_started();
+        let loads = roblox_runtime::jni::game_activity::games_loaded();
+        for event in self.join_watchdog.observe(starts, loads, now) {
+            match event {
+                JoinWatchEvent::ExperienceStarted { count } => eprintln!(
+                    "rusty-blox: Roblox experience-start callback observed (count {count})"
+                ),
+                JoinWatchEvent::GameLoaded { count } => eprintln!(
+                    "rusty-blox: Roblox game-loaded callback observed (count {count}, place {})",
+                    roblox_runtime::jni::game_activity::last_place()
+                ),
+                JoinWatchEvent::StillWaiting { seconds } => eprintln!(
+                    "rusty-blox: no Roblox game-loaded callback {seconds}s after experience start; inspect the Roblox client log's FLog::Network and GameJoinLoadTime entries"
+                ),
+            }
+        }
+    }
+
     fn launch(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         // Use Roblox's saved StartScreenSize as the initial window dimensions.
         // The compositor still decides whether the toplevel floats or tiles.
@@ -521,6 +551,7 @@ impl winit::application::ApplicationHandler for ClientApp {
             }
         }
         if self.game_activity.is_some() {
+            self.observe_join_progress();
             let _ = roblox_runtime::android::looper::poll_for_current_thread(0);
             if let Some(gamepad) = &mut self.gamepad {
                 gamepad.poll();

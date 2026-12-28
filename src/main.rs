@@ -14,6 +14,7 @@ mod client_settings;
 mod desktop;
 mod gamepad;
 mod host_window;
+mod join_watchdog;
 mod settings;
 mod startup;
 mod text_overlay;

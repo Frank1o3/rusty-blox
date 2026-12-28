@@ -212,10 +212,11 @@ fn install_navigation_policy(view: &webkit6::WebView) {
     });
 }
 
-// The Roblox website's Servers tab calls this page-side function when Join is
-// clicked. In our standalone WebKit view there is no Android intent handler,
-// so pass the selected place and server ID back through a custom scheme. The
-// runtime validates the values again before publishing the link to the client.
+// The Roblox website's game launch function is also used by the Servers tab.
+// In our standalone WebKit view there is no Android intent handler, so pass the
+// selected place and recognized launch fields back through a custom scheme.
+// The runtime validates every value again before publishing the link to the
+// client.
 const ROBLOX_SERVER_JOIN_SHIM: &str = r#"(() => {
   const install = () => {
     try {
@@ -226,11 +227,22 @@ const ROBLOX_SERVER_JOIN_SHIM: &str = r#"(() => {
         try {
           const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
           const placeId = String(data && data.placeId || '');
-          const instanceId = String(data && data.instanceId || '');
           if (/^[0-9]{1,20}$/.test(placeId)) {
             let url = 'roblox://experiences/start?placeId=' + placeId;
-            if (/^[0-9a-fA-F-]{1,64}$/.test(instanceId)) {
-              url += '&gameInstanceId=' + instanceId;
+            const fields = [
+              ['gameInstanceId', data.gameInstanceId || data.instanceId || data.gameId],
+              ['accessCode', data.accessCode],
+              ['linkCode', data.linkCode],
+              ['reservedServerAccessCode', data.reservedServerAccessCode],
+              ['launchData', data.launchData],
+              ['joinAttemptId', data.joinAttemptId],
+              ['joinAttemptOrigin', data.joinAttemptOrigin],
+              ['referralPage', data.referralPage]
+            ];
+            for (const [key, value] of fields) {
+              if ((typeof value === 'string' || typeof value === 'number') && value !== '') {
+                url += '&' + key + '=' + encodeURIComponent(String(value));
+              }
             }
             window.location.href = url;
             return;
