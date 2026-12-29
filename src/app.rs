@@ -8,8 +8,12 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
+use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{CursorGrabMode, Window, WindowId};
+
+const WINDOW_APP_ID: &str = "com.franka1oa3.rusty-blox";
+const WAYLAND_RAW_MOTION_PROBE: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct InputNatives {
@@ -34,6 +38,8 @@ pub(crate) struct ClientApp {
     modifiers: ModifiersState,
     cursor_locked: bool,
     cursor_raw_motion: bool,
+    cursor_raw_motion_probe_deadline: Option<Instant>,
+    last_mouse_button_at: Option<Instant>,
     cursor_rebase_pending: bool,
     pressed_mouse_buttons: HashSet<i32>,
     window_focused: bool,
@@ -94,6 +100,8 @@ impl ClientApp {
             modifiers: winit::keyboard::ModifiersState::empty(),
             cursor_locked: false,
             cursor_raw_motion: false,
+            cursor_raw_motion_probe_deadline: None,
+            last_mouse_button_at: None,
             cursor_rebase_pending: false,
             pressed_mouse_buttons: HashSet::new(),
             window_focused: false,
@@ -132,14 +140,14 @@ impl ClientApp {
         for event in self.join_watchdog.observe(starts, loads, now) {
             match event {
                 JoinWatchEvent::ExperienceStarted { count } => eprintln!(
-                    "rusty-blox: Roblox experience-start callback observed (count {count})"
+                    "[runtime] Roblox experience-start callback observed (count {count})"
                 ),
                 JoinWatchEvent::GameLoaded { count } => eprintln!(
-                    "rusty-blox: Roblox game-loaded callback observed (count {count}, place {})",
+                    "[runtime] Roblox game-loaded callback observed (count {count}, place {})",
                     roblox_runtime::jni::game_activity::last_place()
                 ),
                 JoinWatchEvent::StillWaiting { seconds } => eprintln!(
-                    "rusty-blox: no Roblox game-loaded callback {seconds}s after experience start; inspect the Roblox client log's FLog::Network and GameJoinLoadTime entries"
+                    "[runtime] no Roblox game-loaded callback {seconds}s after experience start; inspect the Roblox client log's FLog::Network and GameJoinLoadTime entries"
                 ),
             }
         }
@@ -169,13 +177,8 @@ impl ClientApp {
                 )
             })
             .unwrap_or(base);
-        let title = if self.settings.vulkan_shader_capture {
-            "Roblox — shader capture ON (F8 to stop)"
-        } else {
-            "Roblox — shader capture OFF (F8 to start)"
-        };
         let attributes = Window::default_attributes()
-            .with_title(title)
+            .with_title("Roblox")
             .with_resizable(true)
             .with_maximized(false)
             .with_inner_size(size)
@@ -183,6 +186,10 @@ impl ClientApp {
             // X11 window managers. Wayland compositors do not expose a
             // standardized client request to force floating placement.
             .with_x11_window_type(vec![WindowType::Dialog]);
+        let attributes =
+            WindowAttributesExtX11::with_name(attributes, WINDOW_APP_ID, WINDOW_APP_ID);
+        let attributes =
+            WindowAttributesExtWayland::with_name(attributes, WINDOW_APP_ID, WINDOW_APP_ID);
         let window = event_loop
             .create_window(attributes)
             .map_err(|error| format!("create host window: {error}"))?;
@@ -362,6 +369,24 @@ impl winit::application::ApplicationHandler for ClientApp {
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = android_mouse_button(button) {
                     let down = state == ElementState::Pressed;
+                    if down {
+                        self.last_mouse_button_at = Some(Instant::now());
+                    }
+                    if down
+                        && self.cursor_locked
+                        && matches!(
+                            self.surface_owner.as_ref(),
+                            Some(SurfaceOwner::Wayland { .. })
+                        )
+                    {
+                        // Recheck raw delivery after a click such as ADS. A
+                        // compositor can accept the lock while omitting the
+                        // relative-pointer protocol, which otherwise leaves
+                        // the hidden cursor with no motion events at all.
+                        self.cursor_raw_motion = false;
+                        self.cursor_raw_motion_probe_deadline =
+                            Some(Instant::now() + WAYLAND_RAW_MOTION_PROBE);
+                    }
                     let should_forward = if down {
                         self.pressed_mouse_buttons.insert(button)
                     } else {
@@ -559,6 +584,7 @@ impl winit::application::ApplicationHandler for ClientApp {
             self.refresh_text_focus();
             self.sync_text_overlay();
             self.sync_cursor_lock(event_loop);
+            self.fallback_if_wayland_raw_motion_missing();
             if let Some(engine) = &self.engine {
                 if let Some(session_dir) = &self.session_dir {
                     roblox_runtime::session::flush_if_due(engine, session_dir);
@@ -585,10 +611,18 @@ impl winit::application::ApplicationHandler for ClientApp {
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
-        if !self.cursor_locked || !self.cursor_raw_motion || !self.window_focused {
+        if !self.cursor_locked
+            || !self.window_focused
+            || (!self.cursor_raw_motion && self.cursor_raw_motion_probe_deadline.is_none())
+        {
             return;
         }
         if let DeviceEvent::MouseMotion { delta } = event {
+            if self.cursor_raw_motion_probe_deadline.is_some() {
+                eprintln!("rusty-blox: Wayland relative mouse motion is active");
+            }
+            self.cursor_raw_motion = true;
+            self.cursor_raw_motion_probe_deadline = None;
             let Some(window) = self.window.as_ref() else {
                 return;
             };
@@ -905,7 +939,15 @@ impl ClientApp {
             match window.set_cursor_grab(CursorGrabMode::Locked) {
                 Ok(()) => {
                     self.cursor_locked = true;
-                    self.cursor_raw_motion = true;
+                    let probing_wayland = matches!(
+                        self.surface_owner.as_ref(),
+                        Some(SurfaceOwner::Wayland { .. })
+                    ) && self
+                        .last_mouse_button_at
+                        .is_some_and(|pressed| pressed.elapsed() <= WAYLAND_RAW_MOTION_PROBE);
+                    self.cursor_raw_motion = !probing_wayland;
+                    self.cursor_raw_motion_probe_deadline =
+                        probing_wayland.then(|| Instant::now() + WAYLAND_RAW_MOTION_PROBE);
                     self.cursor_rebase_pending = true;
                     self.update_system_cursor_visibility();
                     eprintln!("rusty-blox: cursor captured by Roblox");
@@ -914,6 +956,7 @@ impl ClientApp {
                     Ok(()) => {
                         self.cursor_locked = true;
                         self.cursor_raw_motion = false;
+                        self.cursor_raw_motion_probe_deadline = None;
                         self.cursor_rebase_pending = true;
                         self.update_system_cursor_visibility();
                         eprintln!(
@@ -931,10 +974,45 @@ impl ClientApp {
             }
             self.cursor_locked = false;
             self.cursor_raw_motion = false;
+            self.cursor_raw_motion_probe_deadline = None;
             self.cursor_rebase_pending = true;
             self.clear_mouse_buttons(event_loop);
             self.update_system_cursor_visibility();
             eprintln!("rusty-blox: cursor released by Roblox");
+        }
+    }
+
+    /// Some Wayland compositors provide pointer constraints but not the
+    /// optional relative-pointer protocol. Winit can still report a
+    /// successful lock in that case, although no relative `DeviceEvent`s
+    /// will arrive and the locked pointer cannot generate useful
+    /// `CursorMoved` events. After a click probes raw delivery, fall back to
+    /// confinement so absolute motion remains available instead of leaving
+    /// Roblox with a dead camera.
+    fn fallback_if_wayland_raw_motion_missing(&mut self) {
+        let Some(deadline) = self.cursor_raw_motion_probe_deadline else {
+            return;
+        };
+        if Instant::now() < deadline || !self.cursor_locked || self.cursor_raw_motion {
+            return;
+        }
+        let Some(window) = self.window.as_ref() else {
+            self.cursor_raw_motion_probe_deadline = None;
+            return;
+        };
+        match window.set_cursor_grab(CursorGrabMode::Confined) {
+            Ok(()) => {
+                self.cursor_raw_motion = false;
+                self.cursor_raw_motion_probe_deadline = None;
+                self.cursor_rebase_pending = true;
+                eprintln!(
+                    "rusty-blox: Wayland supplied no relative mouse motion after pointer lock; using confined cursor movement"
+                );
+            }
+            Err(error) => {
+                self.cursor_raw_motion_probe_deadline = None;
+                eprintln!("rusty-blox: Wayland confined-pointer fallback failed: {error}");
+            }
         }
     }
 

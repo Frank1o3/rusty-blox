@@ -20,11 +20,12 @@ or looks for Sober's x86-64 `base.apk` and `split_config.x86_64.apk`, then
 copies them and extracts `lib/x86_64/*.so` from the APK set into
 `$XDG_DATA_HOME/rusty-blox/roblox` (or `~/.local/share/rusty-blox/roblox`).
 Unchanged APK source files are reused on later starts.
-Run `rusty-blox --update-apk` to download and install the latest x86-64 build
-from APKPure. The download is checked against Roblox's pinned APK signing
-certificate before it can replace the managed installation. Roblox does not
+Run `rusty-blox --update-apk` to install Sober's current x86-64 build when
+Sober is installed. Otherwise it downloads the latest x86-64 build from
+APKPure. Both sources are checked against Roblox's pinned APK signing
+certificate before they can replace the managed installation. Roblox does not
 provide a public generic Android APK download endpoint; use `--import-sober` to
-refresh from a Google Play build installed through Sober, or supply an APK path.
+explicitly refresh from Sober, or supply an APK path.
 The client builds a `RuntimeConfig` from those managed APK, library, data and
 cache paths, prepares Android filesystem and asset views, then creates a winit
 window on X11 or Wayland. For Wayland it owns a `wl_egl_window` for as long as

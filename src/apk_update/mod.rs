@@ -1,9 +1,8 @@
-//! Fetching a Roblox Android x86-64 build from a mirror, verifying it, and
-//! handing it to the client's staged APK importer.
+//! Obtaining a Roblox Android x86-64 build, verifying it, and handing it to
+//! the client's staged APK importer.
 //!
-//! Roblox publishes no public Android APK download, so `--update-apk` asks a
-//! mirror (APKPure by default) for the newest build. A mirror serves bytes
-//! nobody here can vouch for, so nothing is installed until
+//! When Sober is installed, `--update-apk` uses its locally installed build;
+//! otherwise it asks APKPure for the newest build. Nothing is installed until
 //! [`signature`] proves Roblox's own signing certificate signed the archive —
 //! see `certificates.json` for what "Roblox's" means concretely.
 //!
@@ -27,14 +26,20 @@ pub(crate) const LIBRARY_IN_APK: &str = "lib/x86_64/libroblox.so";
 
 pub(crate) const USER_AGENT: &str = concat!("rusty-blox/", env!("CARGO_PKG_VERSION"), " (Linux)");
 
-/// Fetch the newest build, verify its signature, and publish it through
-/// [`crate::client::import_apks`].
+/// Select an installed or mirrored build, verify its signature, and publish it
+/// through [`crate::client::import_apks`].
 ///
 /// The download happens in a staging directory beside the managed install and
 /// is removed again afterwards, whatever the outcome: `import_apks` is the
 /// only thing that turns staged files into an installation, and until it says
 /// otherwise there is no such thing as most of an update.
 pub(crate) fn update(managed_dir: &Path) -> Result<String, UpdateError> {
+    if crate::client::discover_sober_apks().is_some() {
+        eprintln!("Roblox APK: using Sober's installed build");
+        import_sober(managed_dir)?;
+        return Ok("Sober".into());
+    }
+
     let parent = managed_dir
         .parent()
         .ok_or_else(|| UpdateError::Local("managed APK path has no parent".into()))?;
@@ -76,7 +81,6 @@ fn update_into(staging: &Path, managed_dir: &Path) -> Result<String, UpdateError
         .fetch(&version, &net::Cancel::default(), staging, &mut progress)
         .map_err(|e| UpdateError::Source(e.to_string()))?;
 
-    let trusted = signature::pinned();
     for path in archives.distinct() {
         progress(source::Progress::Verify {
             file: path
@@ -85,9 +89,13 @@ fn update_into(staging: &Path, managed_dir: &Path) -> Result<String, UpdateError
                 .to_string_lossy()
                 .into_owned(),
         });
-        signature::verify_signed_by(path, &trusted)
-            .map_err(|error| UpdateError::Rejected(error.to_string()))?;
     }
+    let paths = archives
+        .distinct()
+        .into_iter()
+        .map(Path::to_path_buf)
+        .collect::<Vec<_>>();
+    verify_apks(&paths)?;
 
     let base = staging.join("base.apk");
     let split = staging.join("split_config.x86_64.apk");
@@ -102,7 +110,33 @@ fn update_into(staging: &Path, managed_dir: &Path) -> Result<String, UpdateError
     let imported = crate::client::import_apks(&apks, managed_dir)
         .map_err(|error| UpdateError::Local(error.to_string()))?;
     drop(imported);
-    Ok(version.name)
+    Ok(format!("APKPure version {}", version.name))
+}
+
+/// Import Sober's installed package only after verifying every APK against
+/// Rusty BLOX's pinned Roblox signing certificates.
+pub(crate) fn import_sober(
+    managed_dir: &Path,
+) -> Result<crate::client::ImportedClient, UpdateError> {
+    let apks = crate::client::discover_sober_apks()
+        .ok_or_else(|| UpdateError::Source("no Sober x86-64 APK was found".into()))?;
+    verify_apks(&apks)?;
+    crate::client::import_apks(&apks, managed_dir)
+        .map_err(|error| UpdateError::Local(error.to_string()))
+}
+
+fn verify_apks(apks: &[PathBuf]) -> Result<(), UpdateError> {
+    let trusted = signature::pinned();
+    if trusted.is_empty() {
+        return Err(UpdateError::Rejected(
+            "no trusted Roblox APK signing certificates are configured".into(),
+        ));
+    }
+    for path in apks {
+        signature::verify_signed_by(path, &trusted)
+            .map_err(|error| UpdateError::Rejected(error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Why an update did not happen, with the distinction that matters to a

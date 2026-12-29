@@ -49,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!(
                     "Usage: rusty-blox [--settings] [--update-apk|--import-sober] [--session NAME|--add-session NAME] [--fast-flags FILE] [--client-settings FILE] [APK]\n\
                      With no arguments, opens the launcher. Choose Play to save settings and start Roblox.\n\
-                     --update-apk downloads and installs the latest Roblox Android x86-64 APK.\n\
+                     --update-apk installs Sober's signed APK when available, otherwise downloads the latest x86-64 build from APKPure.\n\
                      --import-sober refreshes the managed APK from Sober's installed build.\n\
                      Without APK, the client uses its managed installation or imports Sober's x86-64 installation.\n\
                      --session NAME selects a saved login profile; if exactly one profile has saved cookies, it is selected automatically. --add-session NAME creates/selects a named profile.\n\
@@ -127,8 +127,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let _instance_lock = InstanceLock::acquire(&instance_lock)?;
     if update_apk {
         client::migrate_legacy_sessions(&lock_root)?;
-        let version = apk_update::update(&lock_root)?;
-        println!("Installed Roblox Android x86-64 version {version}");
+        let source = apk_update::update(&lock_root)?;
+        println!("Installed Roblox Android x86-64 build from {source}");
         return Ok(());
     }
     let user_settings = settings::load();
@@ -213,13 +213,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         client::import_apks(&apks, &managed_dir)?
     } else if import_sober {
-        let apks =
-            client::discover_sober_apks().ok_or("no Sober x86-64 APK was found to import")?;
-        client::import_apks(&apks, &managed_dir)?
+        apk_update::import_sober(&managed_dir)?
     } else if let Some(installed) = client::load_managed_client(&managed_dir)? {
         installed
-    } else if let Some(apks) = client::discover_sober_apks() {
-        client::import_apks(&apks, &managed_dir)?
+    } else if client::discover_sober_apks().is_some() {
+        apk_update::import_sober(&managed_dir)?
     } else {
         return Err(
             "no managed APK or Sober x86-64 APK was found; run with --update-apk or provide an APK"

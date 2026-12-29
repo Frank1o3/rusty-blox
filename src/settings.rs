@@ -821,8 +821,8 @@ pub(crate) fn run_ui() -> Result<bool, String> {
         update_button.connect_clicked(move |_| {
             update_in_progress_ref.set(true);
             update_button_ref.set_sensitive(false);
-            update_button_ref.set_label("Downloading and verifying…");
-            install_status_ref.set_text("Downloading Roblox. The package signature will be checked before installation.");
+            update_button_ref.set_label("Checking and verifying…");
+            install_status_ref.set_text("Checking for an installed Roblox build and verifying its package signature before installation.");
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let result = std::env::current_exe()
