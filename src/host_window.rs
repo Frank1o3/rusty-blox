@@ -10,7 +10,7 @@ pub(crate) enum SurfaceOwner {
     X11,
     Wayland {
         egl: WaylandEglWindow,
-        overlay: Option<crate::text_overlay::WaylandTextOverlay>,
+        overlay: Option<Box<crate::text_overlay::WaylandTextOverlay>>,
     },
 }
 
@@ -111,7 +111,7 @@ impl SurfaceOwner {
                 let surface = unsafe {
                     roblox_runtime::graphics::HostSurface::xlib(
                         display.as_ptr(),
-                        window_handle.window as u64,
+                        window_handle.window,
                         size.width,
                         size.height,
                     )
@@ -126,7 +126,7 @@ impl SurfaceOwner {
                     display.display.as_ptr(),
                     window_handle.surface.as_ptr(),
                 ) {
-                    Ok(overlay) => Some(overlay),
+                    Ok(overlay) => Some(Box::new(overlay)),
                     Err(error) => {
                         eprintln!("rusty-blox: text overlay unavailable: {error}");
                         None
@@ -171,10 +171,9 @@ impl SurfaceOwner {
             overlay: Some(overlay),
             ..
         } = self
+            && let Err(error) = overlay.update(text, caret, info, scale_factor)
         {
-            if let Err(error) = overlay.update(text, caret, info, scale_factor) {
-                eprintln!("rusty-blox: text overlay update failed: {error}");
-            }
+            eprintln!("rusty-blox: text overlay update failed: {error}");
         }
     }
 
@@ -183,10 +182,9 @@ impl SurfaceOwner {
             overlay: Some(overlay),
             ..
         } = self
+            && let Err(error) = overlay.hide()
         {
-            if let Err(error) = overlay.hide() {
-                eprintln!("rusty-blox: hide text overlay failed: {error}");
-            }
+            eprintln!("rusty-blox: hide text overlay failed: {error}");
         }
     }
 }

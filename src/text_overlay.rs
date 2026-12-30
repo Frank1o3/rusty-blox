@@ -252,8 +252,8 @@ impl ShmBuffer {
                 WL_SHM_FORMAT_ARGB8888,
             )
         };
-        // wl_shm_pool.destroy is request 1 and the pool no longer needs a
-        // client-side proxy once its buffer has been created.
+        // SAFETY: wl_shm_pool.destroy is request 1 on the live pool proxy
+        // created above, and no request uses the pool after this destroy.
         unsafe {
             marshal(pool, 1, ptr::null(), 1, WL_MARSHAL_FLAG_DESTROY);
         }
@@ -279,6 +279,8 @@ impl ShmBuffer {
             )
         };
         if status != 0 {
+            // SAFETY: `buffer` and the writable mapping were created above;
+            // destroy the unused proxy and unmap the mapping before returning.
             unsafe {
                 marshal(buffer, 0, ptr::null(), 1, WL_MARSHAL_FLAG_DESTROY);
                 libc::munmap(mapping, size as usize);
@@ -342,13 +344,19 @@ struct FrameKey {
 
 impl WaylandTextOverlay {
     pub(crate) fn create(display: *mut c_void, parent: *mut c_void) -> Result<Self, String> {
+        // SAFETY: loading libwayland-client has no caller-side preconditions;
+        // the Library handle is retained in the returned overlay.
         let library = unsafe { Library::new("libwayland-client.so.0") }
             .map_err(|error| format!("load libwayland-client for text overlay: {error}"))?;
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let create_queue = unsafe {
             *library
                 .get::<unsafe extern "C" fn(*mut Proxy) -> *mut Queue>(b"wl_display_create_queue\0")
                 .map_err(|error| format!("resolve wl_display_create_queue: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let roundtrip_queue = unsafe {
             *library
                 .get::<unsafe extern "C" fn(*mut Proxy, *mut Queue) -> c_int>(
@@ -356,36 +364,50 @@ impl WaylandTextOverlay {
                 )
                 .map_err(|error| format!("resolve wl_display_roundtrip_queue: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let dispatch_pending_fn = unsafe {
             *library
                 .get::<DispatchPending>(b"wl_display_dispatch_queue_pending\0")
                 .map_err(|error| format!("resolve wl_display_dispatch_queue_pending: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let flush = unsafe {
             *library
                 .get::<unsafe extern "C" fn(*mut Proxy) -> c_int>(b"wl_display_flush\0")
                 .map_err(|error| format!("resolve wl_display_flush: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let marshal = unsafe {
             *library
                 .get::<MarshalFlags>(b"wl_proxy_marshal_flags\0")
                 .map_err(|error| format!("resolve wl_proxy_marshal_flags: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let add_listener = unsafe {
             *library
                 .get::<AddListener>(b"wl_proxy_add_listener\0")
                 .map_err(|error| format!("resolve wl_proxy_add_listener: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let set_queue = unsafe {
             *library
                 .get::<SetQueue>(b"wl_proxy_set_queue\0")
                 .map_err(|error| format!("resolve wl_proxy_set_queue: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let proxy_version = unsafe {
             *library
                 .get::<ProxyVersion>(b"wl_proxy_get_version\0")
                 .map_err(|error| format!("resolve wl_proxy_get_version: {error}"))?
         };
+        // SAFETY: the symbol has this libwayland C signature and `library`
+        // remains loaded for the overlay's lifetime.
         let proxy_destroy = unsafe {
             *library
                 .get::<ProxyDestroy>(b"wl_proxy_destroy\0")
@@ -430,6 +452,8 @@ impl WaylandTextOverlay {
         if registry.is_null() {
             return Err("wl_display_get_registry returned null".to_owned());
         }
+        // SAFETY: `registry` is a live proxy and `queue` is the private event
+        // queue retained by this overlay.
         unsafe { set_queue(registry, queue) };
         let mut context = BindContext {
             marshal,
@@ -460,6 +484,8 @@ impl WaylandTextOverlay {
         // wl_registry_destroy is client-side only (wl_registry has no destroy
         // request; opcode 0 is bind). Drop the local proxy after enumeration
         // so its listener and stack BindContext cannot be reached later.
+        // SAFETY: `registry` is a live proxy and the roundtrip above completed,
+        // so destroying it here does not leave pending callbacks.
         unsafe { proxy_destroy(registry) };
         let bindings = context.bindings;
         if bindings.compositor.is_null()
@@ -476,11 +502,15 @@ impl WaylandTextOverlay {
         let subcompositor = bindings.subcompositor;
         let shm = bindings.shm;
         let shm_version = 1;
+        // SAFETY: `parent` is Winit's live wl_surface proxy and the symbol
+        // was resolved from the loaded libwayland-client.
         let parent_version = unsafe { proxy_version(parent) };
 
         // Create the transparent child and put it above the engine's toplevel.
         // `get_subsurface` has constructor opcode 1; the resulting child surface
         // keeps using the same Winit-owned Wayland connection.
+        // SAFETY: `compositor` is a live bound proxy and opcode 0 is
+        // wl_compositor.create_surface with the interface table from libwayland.
         let surface = unsafe {
             marshal(
                 compositor,
@@ -494,6 +524,8 @@ impl WaylandTextOverlay {
         if surface.is_null() {
             return Err("wl_compositor_create_surface returned null".to_owned());
         }
+        // SAFETY: `subcompositor` and `parent` are live proxies; opcode 1 is
+        // wl_subcompositor.get_subsurface with the bound surface interface.
         let subsurface = unsafe {
             marshal(
                 subcompositor,
@@ -516,6 +548,8 @@ impl WaylandTextOverlay {
         }
         // Give the overlay an empty input region so clicks reach the Winit
         // toplevel below it, including clicks on the text field itself.
+        // SAFETY: `compositor` is live and opcode 1 creates a wl_region using
+        // the interface table loaded from libwayland-client.
         let region = unsafe {
             marshal(
                 compositor,
@@ -527,12 +561,16 @@ impl WaylandTextOverlay {
             )
         };
         if !region.is_null() {
+            // SAFETY: `surface` and the newly created `region` are live; these
+            // requests set the input region, destroy the region, and commit.
             unsafe {
                 marshal(surface, 5, ptr::null(), parent_version, 0, region);
                 marshal(region, 0, ptr::null(), 1, WL_MARSHAL_FLAG_DESTROY);
                 marshal(surface, 6, ptr::null(), parent_version, 0);
             }
         }
+        // SAFETY: the display remains live and `flush` has the libwayland C
+        // signature resolved from the loaded library.
         if unsafe { flush(display) } < 0 {
             return Err("could not flush Wayland text overlay setup".to_owned());
         }
@@ -598,6 +636,8 @@ impl WaylandTextOverlay {
         // the physical-pixel raster dimensions.
         let x = (info.x / scale as f32).round() as c_int;
         let y = (info.y / scale as f32).round() as c_int;
+        // SAFETY: the subsurface, surface, and acquired buffer proxy are live;
+        // these Wayland requests use valid opcodes and the checked dimensions.
         unsafe {
             (self.marshal)(self.subsurface, 1, ptr::null(), 1, 0, x, y);
             if self.compositor_version >= 3 {
@@ -645,6 +685,8 @@ impl WaylandTextOverlay {
         if self.hidden {
             return Ok(());
         }
+        // SAFETY: the surface and its overlay proxies are live for this hide;
+        // attaching null detaches the buffer and commit publishes the change.
         unsafe {
             (self.marshal)(
                 self.surface,
@@ -694,6 +736,8 @@ impl WaylandTextOverlay {
         if let Some(index) = replace {
             // The compositor has released this buffer, so its client proxy
             // and mapping can be retired before reusing the slot.
+            // SAFETY: `index` is in bounds, the buffer is released, and this
+            // client proxy is destroyed exactly once before slot replacement.
             unsafe { (self.proxy_destroy)(self.buffers[index].proxy) };
             self.buffers[index] = buffer;
             Ok(Some(index))
@@ -746,14 +790,24 @@ impl WaylandTextOverlay {
         let extents = context
             .text_extents(&display_text)
             .map_err(|error| format!("measure text overlay: {error}"))?;
-        let available = buffer.width as f64;
+        let pad_left = f64::from(info.padding_left.max(0.0)).min(buffer.width as f64);
+        let pad_right = f64::from(info.padding_right.max(0.0)).min(buffer.width as f64);
+        let available = (buffer.width as f64 - pad_left - pad_right).max(0.0);
         let alignment = match info.x_alignment {
-            1 => (available - extents.x_advance()).max(0.0),
-            2 => ((available - extents.x_advance()) / 2.0).max(0.0),
-            _ => 2.0,
+            1 => pad_left + (available - extents.x_advance()).max(0.0),
+            2 => pad_left + ((available - extents.x_advance()) / 2.0).max(0.0),
+            _ => pad_left + 2.0,
         };
-        let baseline = ((buffer.height as f64 - font_size) / 2.0 + font_size * 0.82)
-            .clamp(font_size, buffer.height as f64);
+        let pad_top = f64::from(info.padding_top.max(0.0)).min(buffer.height as f64);
+        let pad_bottom = f64::from(info.padding_bottom.max(0.0)).min(buffer.height as f64);
+        let available_height = (buffer.height as f64 - pad_top - pad_bottom).max(0.0);
+        let baseline = if available_height > 0.0 {
+            pad_top
+                + ((available_height - font_size) / 2.0 + font_size * 0.82)
+                    .clamp(0.0, available_height)
+        } else {
+            pad_top
+        };
         context.move_to(alignment, baseline);
         context
             .show_text(&display_text)
@@ -803,6 +857,8 @@ impl WaylandTextOverlay {
     }
 
     fn flush(&self) -> Result<(), String> {
+        // SAFETY: the resolved function has the libwayland C signature and the
+        // Library stored in `self` remains loaded while it is called.
         let flush = unsafe {
             *self
                 ._library
@@ -821,6 +877,8 @@ impl Drop for WaylandTextOverlay {
     fn drop(&mut self) {
         // Release attached buffers first and wait for the compositor to stop
         // reading their shared-memory mappings before unmapping them.
+        // SAFETY: the surface and its proxies are still live during drop;
+        // attaching null and committing detaches the buffer before teardown.
         unsafe {
             (self.marshal)(
                 self.surface,
@@ -834,6 +892,8 @@ impl Drop for WaylandTextOverlay {
             );
             (self.marshal)(self.surface, 6, ptr::null(), self.compositor_version, 0);
         }
+        // SAFETY: the symbol has the libwayland C signature and `self._library`
+        // remains loaded while the symbol is copied and called below.
         let roundtrip = unsafe {
             self._library
                 .get::<unsafe extern "C" fn(*mut Proxy, *mut Queue) -> c_int>(
@@ -845,6 +905,8 @@ impl Drop for WaylandTextOverlay {
             // before this roundtrip and the private queue receives releases.
             unsafe { roundtrip(self.display, self.queue) };
         }
+        // SAFETY: all remaining proxies are live and unused after this block;
+        // each destroy request or flag retires them exactly once.
         unsafe {
             for buffer in &self.buffers {
                 (self.marshal)(buffer.proxy, 0, ptr::null(), 1, WL_MARSHAL_FLAG_DESTROY);
@@ -887,6 +949,8 @@ impl Drop for WaylandTextOverlay {
             );
         }
         self.buffers.clear();
+        // SAFETY: the symbol has the wl_event_queue_destroy C signature and
+        // `self._library` remains loaded while the symbol is copied.
         let destroy_queue = unsafe {
             self._library
                 .get::<unsafe extern "C" fn(*mut Queue)>(b"wl_event_queue_destroy\0")

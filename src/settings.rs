@@ -688,6 +688,8 @@ pub(crate) fn run_ui() -> Result<bool, String> {
     let startup_settings = load();
     // GTK reads the renderer variable before initialization. Cairo is the
     // software fallback; GL is GTK's accelerated renderer.
+    // SAFETY: `run_ui` runs on the main thread before GTK initializes its
+    // application or any worker thread reads the process environment.
     unsafe {
         std::env::set_var(
             "GSK_RENDERER",

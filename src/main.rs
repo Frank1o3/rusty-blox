@@ -132,6 +132,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let user_settings = settings::load();
+    // SAFETY: this runs on the main thread before the runtime, GTK, or any
+    // worker threads are started.
     unsafe {
         std::env::set_var(
             "RUSTY_BLOX_LOG_CATEGORIES",
@@ -179,27 +181,26 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .disabled_fast_flags
         .iter()
         .any(|key| key == "DFIntTaskSchedulerTargetFps")
+        && let Some(limit) = settings::configured_frame_cap(&user_settings)
     {
-        if let Some(limit) = settings::configured_frame_cap(&user_settings) {
-            let flags = fast_flags
-                .as_object_mut()
-                .ok_or("Fast Flags document must be a JSON object")?;
-            if limit == 0 {
-                flags.remove("DFIntTaskSchedulerTargetFps");
-                flags.remove("FFlagTaskSchedulerLimitTargetFpsTo2402");
-            } else {
+        let flags = fast_flags
+            .as_object_mut()
+            .ok_or("Fast Flags document must be a JSON object")?;
+        if limit == 0 {
+            flags.remove("DFIntTaskSchedulerTargetFps");
+            flags.remove("FFlagTaskSchedulerLimitTargetFpsTo2402");
+        } else {
+            flags.insert(
+                "DFIntTaskSchedulerTargetFps".to_owned(),
+                limit.to_string().into(),
+            );
+            if limit > 240 {
                 flags.insert(
-                    "DFIntTaskSchedulerTargetFps".to_owned(),
-                    limit.to_string().into(),
+                    "FFlagTaskSchedulerLimitTargetFpsTo2402".to_owned(),
+                    "False".into(),
                 );
-                if limit > 240 {
-                    flags.insert(
-                        "FFlagTaskSchedulerLimitTargetFpsTo2402".to_owned(),
-                        "False".into(),
-                    );
-                } else {
-                    flags.remove("FFlagTaskSchedulerLimitTargetFpsTo2402");
-                }
+            } else {
+                flags.remove("FFlagTaskSchedulerLimitTargetFpsTo2402");
             }
         }
     }
@@ -280,7 +281,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 _ => 1,
             },
             host_libc: user_settings.host_libc,
-            ..Default::default()
         },
         session: session_name
             .as_deref()
@@ -326,6 +326,7 @@ impl InstanceLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(path)
             .map_err(|error| format!("open instance lock: {error}"))?;
         // SAFETY: `as_raw_fd` is a live descriptor owned by `file`; flock does

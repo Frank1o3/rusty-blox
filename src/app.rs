@@ -139,9 +139,9 @@ impl ClientApp {
         let loads = roblox_runtime::jni::game_activity::games_loaded();
         for event in self.join_watchdog.observe(starts, loads, now) {
             match event {
-                JoinWatchEvent::ExperienceStarted { count } => eprintln!(
-                    "[runtime] Roblox experience-start callback observed (count {count})"
-                ),
+                JoinWatchEvent::ExperienceStarted { count } => {
+                    eprintln!("[runtime] Roblox experience-start callback observed (count {count})")
+                }
                 JoinWatchEvent::GameLoaded { count } => eprintln!(
                     "[runtime] Roblox game-loaded callback observed (count {count}, place {})",
                     roblox_runtime::jni::game_activity::last_place()
@@ -297,12 +297,11 @@ impl Drop for ClientApp {
                 }
             }
         }
-        if let Some(engine) = &self.engine {
-            if let Some(session_dir) = &self.session_dir {
-                if let Err(error) = roblox_runtime::session::save(engine, session_dir) {
-                    eprintln!("rusty-blox: could not save Roblox session: {error}");
-                }
-            }
+        if let Some(engine) = &self.engine
+            && let Some(session_dir) = &self.session_dir
+            && let Err(error) = roblox_runtime::session::save(engine, session_dir)
+        {
+            eprintln!("rusty-blox: could not save Roblox session: {error}");
         }
         roblox_runtime::graphics::clear_surface();
         drop(self.engine.take());
@@ -585,10 +584,10 @@ impl winit::application::ApplicationHandler for ClientApp {
             self.sync_text_overlay();
             self.sync_cursor_lock(event_loop);
             self.fallback_if_wayland_raw_motion_missing();
-            if let Some(engine) = &self.engine {
-                if let Some(session_dir) = &self.session_dir {
-                    roblox_runtime::session::flush_if_due(engine, session_dir);
-                }
+            if let Some(engine) = &self.engine
+                && let Some(session_dir) = &self.session_dir
+            {
+                roblox_runtime::session::flush_if_due(engine, session_dir);
             }
             roblox_runtime::gc_if_due();
         }
@@ -895,15 +894,15 @@ impl ClientApp {
         } else {
             eprintln!("rusty-blox: text box synchronization native is missing");
         }
-        if let Some(handle) = self.game_activity {
-            if let Err(error) = roblox_runtime::jni::game_activity::text_input(
+        if let Some(handle) = self.game_activity
+            && let Err(error) = roblox_runtime::jni::game_activity::text_input(
                 handle,
                 &self.text_value,
                 cursor,
                 cursor,
-            ) {
-                eprintln!("rusty-blox: GameActivity text update failed: {error}");
-            }
+            )
+        {
+            eprintln!("rusty-blox: GameActivity text update failed: {error}");
         }
     }
 
@@ -1017,11 +1016,11 @@ impl ClientApp {
     }
 
     fn mouse_position(&self) -> (f32, f32) {
-        if self.cursor_locked {
-            if let Some(window) = self.window.as_ref() {
-                let size = window.inner_size();
-                return (size.width as f32 / 2.0, size.height as f32 / 2.0);
-            }
+        if self.cursor_locked
+            && let Some(window) = self.window.as_ref()
+        {
+            let size = window.inner_size();
+            return (size.width as f32 / 2.0, size.height as f32 / 2.0);
         }
         self.cursor
     }
@@ -1114,22 +1113,20 @@ impl ClientApp {
             evdev_code,
             text_box_focused && text_key,
         );
-        let result = forwarded_key_code
-            .map(|forwarded_key_code| {
-                self.input_natives.key_event.map(|native| {
-                    // SAFETY: this export belongs to the live engine library.
-                    unsafe {
-                        roblox_runtime::jni::game_activity::pass_key_event(
-                            native,
-                            down,
-                            evdev_code,
-                            forwarded_key_code,
-                            repeat,
-                        )
-                    }
-                })
+        let result = forwarded_key_code.and_then(|forwarded_key_code| {
+            self.input_natives.key_event.map(|native| {
+                // SAFETY: this export belongs to the live engine library.
+                unsafe {
+                    roblox_runtime::jni::game_activity::pass_key_event(
+                        native,
+                        down,
+                        evdev_code,
+                        forwarded_key_code,
+                        repeat,
+                    )
+                }
             })
-            .flatten();
+        });
         if down {
             let native_status = if forwarded_key_code.is_none() {
                 "suppressed for text box"
@@ -1229,11 +1226,10 @@ fn configured_start_size(data_dir: &std::path::Path) -> Option<PhysicalSize<u32>
                 }
             }
             quick_xml::events::Event::Text(text) if in_start_size => {
-                if let Some(value) = text
+                if let Ok(value) = text
                     .xml_content(quick_xml::XmlVersion::Implicit1_0)
                     .trim()
                     .parse::<u32>()
-                    .ok()
                 {
                     match component {
                         Some(b'X') => width = Some(value),
@@ -1246,10 +1242,11 @@ fn configured_start_size(data_dir: &std::path::Path) -> Option<PhysicalSize<u32>
                 "X" | "Y" => component = None,
                 "Vector2" if in_start_size => {
                     in_start_size = false;
-                    if let (Some(width), Some(height)) = (width, height) {
-                        if width > 0 && height > 0 {
-                            return Some(PhysicalSize::new(width, height));
-                        }
+                    if let (Some(width), Some(height)) = (width, height)
+                        && width > 0
+                        && height > 0
+                    {
+                        return Some(PhysicalSize::new(width, height));
                     }
                 }
                 _ => {}
@@ -1275,10 +1272,10 @@ fn clipboard_write(text: &str) -> Result<(), String> {
         else {
             continue;
         };
-        if let Some(mut stdin) = child.stdin.take() {
-            if let Err(error) = stdin.write_all(text.as_bytes()) {
-                return Err(error.to_string());
-            }
+        if let Some(mut stdin) = child.stdin.take()
+            && let Err(error) = stdin.write_all(text.as_bytes())
+        {
+            return Err(error.to_string());
         }
         return child
             .wait()
@@ -1394,10 +1391,7 @@ fn clear_movement_state(
     active: &mut [Option<KeyCode>; 2],
 ) -> Vec<KeyCode> {
     pressed.clear();
-    std::mem::replace(active, [None, None])
-        .into_iter()
-        .flatten()
-        .collect()
+    std::mem::take(active).into_iter().flatten().collect()
 }
 
 fn android_key_code(code: KeyCode) -> Option<i32> {

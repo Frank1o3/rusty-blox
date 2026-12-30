@@ -54,10 +54,20 @@ impl Cancel {
 /// the process, and the URL is what tells them apart.
 #[derive(Debug)]
 pub(super) enum Fetch {
-    Transport { url: String, why: String },
-    Status { url: String, status: u16, body: String },
+    Transport {
+        url: String,
+        why: String,
+    },
+    Status {
+        url: String,
+        status: u16,
+        body: String,
+    },
     /// Reached, answered 200, and useless.
-    BadData { url: String, why: String },
+    BadData {
+        url: String,
+        why: String,
+    },
     Cancelled,
     /// Nothing to do with the network: staging, files.
     Local(String),
@@ -124,7 +134,10 @@ impl Policy {
 pub(super) fn host_of(url: &str) -> Result<String, Fetch> {
     url.parse::<Uri>()
         .ok()
-        .and_then(|u| u.host().map(|h| h.trim_end_matches('.').to_ascii_lowercase()))
+        .and_then(|u| {
+            u.host()
+                .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+        })
         .ok_or_else(|| Fetch::BadData {
             url: url.to_string(),
             why: "this is not a URL with a host in it".into(),
@@ -140,12 +153,10 @@ pub(super) fn host_of(url: &str) -> Result<String, Fetch> {
 /// updater fetches has any business carrying credentials, so userinfo is
 /// refused outright instead of interpreted.
 pub(super) fn check(url: &str, policy: &Policy) -> Result<String, Fetch> {
-    let uri: Uri = url
-        .parse()
-        .map_err(|_| Fetch::BadData {
-            url: url.to_string(),
-            why: "not a parseable URL".into(),
-        })?;
+    let uri: Uri = url.parse().map_err(|_| Fetch::BadData {
+        url: url.to_string(),
+        why: "not a parseable URL".into(),
+    })?;
 
     let scheme = uri.scheme_str().unwrap_or("").to_ascii_lowercase();
     if scheme != "https" {
@@ -439,8 +450,7 @@ mod tests {
     use super::*;
 
     fn permits(list: &[&str], host: &str) -> bool {
-        Policy::allowing(list.iter().map(|s| s.to_string()).collect())
-            .permits(host)
+        Policy::allowing(list.iter().map(|s| s.to_string()).collect()).permits(host)
     }
 
     #[test]

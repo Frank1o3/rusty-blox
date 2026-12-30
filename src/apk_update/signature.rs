@@ -73,10 +73,14 @@ pub(crate) enum Refusal {
     /// The block parses and the signature does not verify.
     BadSignature(&'static str),
     /// Correctly signed by a certificate that is not pinned.
-    UntrustedCertificate { fingerprint: String },
+    UntrustedCertificate {
+        fingerprint: String,
+    },
     /// The v2 signature says a newer scheme was also applied, and is not
     /// present in the file: somebody removed it.
-    SchemeStripped { claimed: u32 },
+    SchemeStripped {
+        claimed: u32,
+    },
     Io(String),
 }
 
@@ -151,11 +155,13 @@ impl<'a> Cursor<'a> {
     }
 
     fn u32(&mut self) -> Option<u32> {
-        self.bytes(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        self.bytes(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
     }
 
     fn u64(&mut self) -> Option<u64> {
-        self.bytes(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        self.bytes(8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
     }
 
     /// A length-prefixed sub-sequence, which is how the whole format is
@@ -216,7 +222,9 @@ fn locate(file: &mut File, len: u64) -> Result<Layout, Refusal> {
     let size_at_end = u64::from_le_bytes(foot[0..8].try_into().expect("eight bytes"));
     let block_start = cd_offset
         .checked_sub(size_at_end + 8)
-        .ok_or(Refusal::BadBlock("the block claims to be larger than the file"))?;
+        .ok_or(Refusal::BadBlock(
+            "the block claims to be larger than the file",
+        ))?;
     Ok(Layout {
         block: (block_start, cd_offset),
         central_directory: cd_offset,
@@ -321,8 +329,9 @@ fn spki(der: &[u8]) -> Option<(Vec<u8>, bool)> {
 /// `alg`.
 fn check_signature(alg: u32, key_der: &[u8], signed: &[u8], sig: &[u8]) -> Result<(), Refusal> {
     use ring::signature;
-    let (key, is_rsa) =
-        spki(key_der).ok_or(Refusal::BadSignature("the signer's public key does not parse"))?;
+    let (key, is_rsa) = spki(key_der).ok_or(Refusal::BadSignature(
+        "the signer's public key does not parse",
+    ))?;
     let outcome = match (alg, is_rsa) {
         // Roblox's RSA key measures below 2048 bits, so the legacy-size
         // variant is required to check the genuine article at all. The
@@ -448,9 +457,7 @@ pub(crate) fn verify(path: &Path) -> Result<Signer, Refusal> {
             .u32()
             .ok_or(Refusal::BadBlock("no maxSdk in the v3 signer"))?;
     }
-    let mut signatures = after
-        .embedded()
-        .ok_or(Refusal::BadBlock("no signatures"))?;
+    let mut signatures = after.embedded().ok_or(Refusal::BadBlock("no signatures"))?;
     let public_key = after
         .embedded()
         .ok_or(Refusal::BadBlock("no public key"))?
@@ -495,9 +502,7 @@ pub(crate) fn verify(path: &Path) -> Result<Signer, Refusal> {
     // additional attributes, in that order.
     let mut sd = Cursor::new(signed_bytes);
     let mut digests = sd.embedded().ok_or(Refusal::BadBlock("no digests"))?;
-    let mut certificates = sd
-        .embedded()
-        .ok_or(Refusal::BadBlock("no certificates"))?;
+    let mut certificates = sd.embedded().ok_or(Refusal::BadBlock("no certificates"))?;
 
     // The signature algorithm implies its digest; the chunked SHA-256 form
     // is the one this verifier computes.
@@ -513,7 +518,10 @@ pub(crate) fn verify(path: &Path) -> Result<Signer, Refusal> {
             break;
         };
         if alg == DIGEST_CHUNKED_SHA256
-            || matches!(alg, ALG_RSA_PKCS1_SHA256 | ALG_RSA_PSS_SHA256 | ALG_ECDSA_SHA256)
+            || matches!(
+                alg,
+                ALG_RSA_PKCS1_SHA256 | ALG_RSA_PSS_SHA256 | ALG_ECDSA_SHA256
+            )
         {
             expected = Some(value.buf.to_vec());
             break;
@@ -761,7 +769,7 @@ mod tests {
         assert!(matches!(verify(&path), Err(Refusal::NoSigningBlock)));
 
         archive.block = Some(archive.signing_block());
-        let path = write(&dir, "commented-block.apk", &archive.bytes());        // The block is found; parsing stops at the bogus pair length inside.
+        let path = write(&dir, "commented-block.apk", &archive.bytes()); // The block is found; parsing stops at the bogus pair length inside.
         assert!(matches!(verify(&path), Err(Refusal::BadBlock(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -795,10 +803,15 @@ mod tests {
             "certs.json",
             br#"{"certificates":[{"sha256":"not-a-digest"},{"sha256":"44932ea35a17a267372d71b54d1a0cb3da0dca5113e94406ae2fe18090ba1477"}]}"#,
         );
+        // SAFETY: this test is the only non-ignored one that mutates
+        // RUSTY_BLOX_TRUSTED_CERTIFICATES and it restores the variable before
+        // returning; no other test reads it concurrently.
         unsafe {
             std::env::set_var("RUSTY_BLOX_TRUSTED_CERTIFICATES", &path);
         }
         let pinned = pinned();
+        // SAFETY: clearing the override restores the environment for the
+        // remaining tests in this process.
         unsafe {
             std::env::remove_var("RUSTY_BLOX_TRUSTED_CERTIFICATES");
         }

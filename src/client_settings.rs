@@ -41,10 +41,10 @@ pub(crate) fn load(
             match fetched {
                 Ok(body) => {
                     let body = validate(body, "Roblox settings CDN")?;
-                    if let Some(parent) = cached.parent() {
-                        if let Err(error) = std::fs::create_dir_all(parent) {
-                            eprintln!("[runtime] could not create client settings cache: {error}");
-                        }
+                    if let Some(parent) = cached.parent()
+                        && let Err(error) = std::fs::create_dir_all(parent)
+                    {
+                        eprintln!("[runtime] could not create client settings cache: {error}");
                     }
                     if let Err(error) = std::fs::write(&cached, &body) {
                         eprintln!("[runtime] could not cache client settings: {error}");

@@ -433,6 +433,25 @@ fn webview_uri_allowed(uri: &str) -> bool {
         && (parsed.port() == -1 || parsed.port() == 443)
 }
 
+fn read_roblox_session_cookie(session_dir: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(session_dir.join("roblox-cookies")).ok()?;
+    for line in contents.lines().filter(|line| !line.starts_with('#')) {
+        let Some((_, encoded_cookies)) = line.split_once('\t') else {
+            continue;
+        };
+        let cookies = roblox_runtime::session::unescape_cookies(encoded_cookies);
+        for cookie in cookies.split("; ") {
+            let Some((name, value)) = cookie.split_once('=') else {
+                continue;
+            };
+            if name == ".ROBLOSECURITY" && !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,23 +484,4 @@ mod tests {
         assert!(!webview_uri_allowed("https://user:pass@www.roblox.com"));
         assert!(!webview_uri_allowed("https://www.roblox.com:8080"));
     }
-}
-
-fn read_roblox_session_cookie(session_dir: &Path) -> Option<String> {
-    let contents = std::fs::read_to_string(session_dir.join("roblox-cookies")).ok()?;
-    for line in contents.lines().filter(|line| !line.starts_with('#')) {
-        let Some((_, encoded_cookies)) = line.split_once('\t') else {
-            continue;
-        };
-        let cookies = roblox_runtime::session::unescape_cookies(encoded_cookies);
-        for cookie in cookies.split("; ") {
-            let Some((name, value)) = cookie.split_once('=') else {
-                continue;
-            };
-            if name == ".ROBLOSECURITY" && !value.is_empty() {
-                return Some(value.to_owned());
-            }
-        }
-    }
-    None
 }

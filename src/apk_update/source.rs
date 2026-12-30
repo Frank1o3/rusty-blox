@@ -307,7 +307,9 @@ fn url_in(body: &[u8]) -> Option<String> {
 /// carried no x86_64 split in either of its bundles, so every later step
 /// would have worked towards an engine that could not start.
 fn newest(progress: &mut dyn FnMut(Progress)) -> Result<Available, Fetch> {
-    progress(Progress::Asking { endpoint: "apkpure" });
+    progress(Progress::Asking {
+        endpoint: "apkpure",
+    });
     let (endpoint, _download_policy) = policy()?;
     let body = metadata(&endpoint, ABI_FILTER)?;
     let all = records(&body);
@@ -532,8 +534,16 @@ mod tests {
     #[test]
     fn records_find_codes_names_and_urls() {
         let mut d = Vec::new();
-        d.extend_from_slice(&record("2908", "2.734.917", "https://download.pureapk.com/b/a1"));
-        d.extend_from_slice(&record("2904", "2.734.916", "https://download.pureapk.com/b/a2"));
+        d.extend_from_slice(&record(
+            "2908",
+            "2.734.917",
+            "https://download.pureapk.com/b/a1",
+        ));
+        d.extend_from_slice(&record(
+            "2904",
+            "2.734.916",
+            "https://download.pureapk.com/b/a2",
+        ));
         d.push(0x00);
 
         let found = records(&d);
@@ -562,9 +572,21 @@ mod tests {
     #[test]
     fn downloads_for_returns_one_url_per_matching_record() {
         let mut d = Vec::new();
-        d.extend_from_slice(&record("2908", "2.734.917", "https://download.pureapk.com/b/a1"));
-        d.extend_from_slice(&record("2908", "2.734.917", "https://download.pureapk.com/b/a1"));
-        d.extend_from_slice(&record("2904", "2.734.916", "https://download.pureapk.com/b/a2"));
+        d.extend_from_slice(&record(
+            "2908",
+            "2.734.917",
+            "https://download.pureapk.com/b/a1",
+        ));
+        d.extend_from_slice(&record(
+            "2908",
+            "2.734.917",
+            "https://download.pureapk.com/b/a1",
+        ));
+        d.extend_from_slice(&record(
+            "2904",
+            "2.734.916",
+            "https://download.pureapk.com/b/a2",
+        ));
         let urls = downloads_for(&d, "2.734.917");
         assert_eq!(urls.len(), 1);
         assert_eq!(urls[0], "https://download.pureapk.com/b/a1");
@@ -587,9 +609,12 @@ mod tests {
         let both = dir.join("both.apk");
         write_zip(
             &both,
-            &[(super::super::LIBRARY_IN_APK, b"engine"), ("assets/some.bin", b"data")],
+            &[
+                (super::super::LIBRARY_IN_APK, b"engine"),
+                ("assets/some.bin", b"data"),
+            ],
         );
-        let classified = classify(&[both.clone()]).unwrap();
+        let classified = classify(std::slice::from_ref(&both)).unwrap();
         assert_eq!(classified.base, both);
         assert_eq!(classified.split, both);
         assert_eq!(classified.distinct().len(), 1);
@@ -599,8 +624,8 @@ mod tests {
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let file = std::fs::File::create(path).unwrap();
         let mut zip = zip::ZipWriter::new(file);
-        let options =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
         for (name, body) in entries {
             zip.start_file(*name, options).unwrap();
             std::io::Write::write_all(&mut zip, body).unwrap();

@@ -195,12 +195,11 @@ impl GamepadHost {
             }
         }
         for id in gone {
-            if let Some(pad) = self.pads.iter().find(|pad| pad.id == id) {
-                if pad.announced {
-                    if let Err(error) = self.natives.disconnect(id) {
-                        eprintln!("rusty-blox: disconnect controller {id}: {error}");
-                    }
-                }
+            if let Some(pad) = self.pads.iter().find(|pad| pad.id == id)
+                && pad.announced
+                && let Err(error) = self.natives.disconnect(id)
+            {
+                eprintln!("rusty-blox: disconnect controller {id}: {error}");
             }
             self.pads.retain(|pad| pad.id != id);
         }
@@ -304,21 +303,21 @@ impl Pad {
                 return false;
             }
             for index in 0..button_count {
-                if let Some(code) = self.layout.buttons.get(index as usize).copied().flatten() {
-                    if let Err(error) = natives.supported_key(self.id, code, kind) {
-                        eprintln!("rusty-blox: declare controller button {code}: {error}");
-                        report(natives.disconnect(self.id));
-                        return false;
-                    }
+                if let Some(code) = self.layout.buttons.get(index as usize).copied().flatten()
+                    && let Err(error) = natives.supported_key(self.id, code, kind)
+                {
+                    eprintln!("rusty-blox: declare controller button {code}: {error}");
+                    report(natives.disconnect(self.id));
+                    return false;
                 }
             }
             for index in 0..axis_count {
-                if let Some(axis) = self.layout.axes.get(index as usize).copied().flatten() {
-                    if let Err(error) = natives.supported_motion(self.id, axis, kind) {
-                        eprintln!("rusty-blox: declare controller axis {axis}: {error}");
-                        report(natives.disconnect(self.id));
-                        return false;
-                    }
+                if let Some(axis) = self.layout.axes.get(index as usize).copied().flatten()
+                    && let Err(error) = natives.supported_motion(self.id, axis, kind)
+                {
+                    eprintln!("rusty-blox: declare controller axis {axis}: {error}");
+                    report(natives.disconnect(self.id));
+                    return false;
                 }
             }
             self.announced = true;
@@ -337,10 +336,10 @@ impl Pad {
                 }
             }
             EVENT_AXIS => {
-                if let Some(axis) = self.layout.axes.get(index as usize).copied().flatten() {
-                    if let Some((code, x, y, z)) = self.state.apply(axis, value as f32 / 32767.0) {
-                        report(natives.axis(self.id, code, x, y, z));
-                    }
+                if let Some(axis) = self.layout.axes.get(index as usize).copied().flatten()
+                    && let Some((code, x, y, z)) = self.state.apply(axis, value as f32 / 32767.0)
+                {
+                    report(natives.axis(self.id, code, x, y, z));
                 }
             }
             _ => {}
