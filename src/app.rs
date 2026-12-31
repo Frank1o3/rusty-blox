@@ -16,7 +16,7 @@ use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
-const WINDOW_APP_ID: &str = "com.franka1oa3.rusty-blox";
+const WINDOW_APP_ID: &str = "com.frank1o3.rusty-blox";
 
 #[derive(Default)]
 struct InputNatives {
