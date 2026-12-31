@@ -14,6 +14,7 @@ mod client_settings;
 mod desktop;
 mod gamepad;
 mod host_window;
+mod input;
 mod join_watchdog;
 mod settings;
 mod startup;
@@ -132,13 +133,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let user_settings = settings::load();
+    let mut log_categories = user_settings.log_categories.clone();
+    if input::diagnostics_enabled_by_environment()
+        && !log_categories.iter().any(|category| category == "input")
+    {
+        log_categories.push("input".to_owned());
+    }
     // SAFETY: this runs on the main thread before the runtime, GTK, or any
     // worker threads are started.
     unsafe {
-        std::env::set_var(
-            "RUSTY_BLOX_LOG_CATEGORIES",
-            user_settings.log_categories.join(","),
-        );
+        std::env::set_var("RUSTY_BLOX_LOG_CATEGORIES", log_categories.join(","));
     }
     let session_name = session_name
         .or_else(|| user_settings.session.clone())

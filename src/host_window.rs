@@ -4,14 +4,47 @@ use winit::dpi::PhysicalSize;
 use winit::raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
-use winit::window::Window;
+use winit::window::{CursorGrabMode, Window};
 
 pub(crate) enum SurfaceOwner {
     X11,
     Wayland {
         egl: WaylandEglWindow,
         overlay: Option<Box<crate::text_overlay::WaylandTextOverlay>>,
+        relative_pointer_available: Option<bool>,
     },
+}
+
+struct PointerProtocolProbe;
+
+impl
+    wayland_client::Dispatch<
+        wayland_client::protocol::wl_registry::WlRegistry,
+        wayland_client::globals::GlobalListContents,
+    > for PointerProtocolProbe
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &wayland_client::Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+fn wayland_relative_pointer_available() -> Result<bool, String> {
+    let connection = wayland_client::Connection::connect_to_env()
+        .map_err(|error| format!("connect to Wayland for input capability query: {error}"))?;
+    let (globals, _queue) =
+        wayland_client::globals::registry_queue_init::<PointerProtocolProbe>(&connection)
+            .map_err(|error| format!("query Wayland input capabilities: {error}"))?;
+    Ok(globals.contents().with_list(|items| {
+        items
+            .iter()
+            .any(|global| global.interface == "zwp_relative_pointer_manager_v1")
+    }))
 }
 
 pub(crate) struct WaylandEglWindow {
@@ -85,10 +118,41 @@ impl SurfaceOwner {
     /// Winit's Wayland raw deltas use surface coordinates, while Roblox
     /// receives Android physical-pixel coordinates. X11 raw device deltas
     /// are already kept in device units and should not use the output scale.
-    pub(crate) fn raw_mouse_scale(&self, window_scale_factor: f64) -> f32 {
+    pub(crate) fn raw_mouse_scale(&self, window_scale_factor: f64) -> f64 {
         match self {
-            Self::Wayland { .. } => window_scale_factor as f32,
+            Self::Wayland { .. } => window_scale_factor,
             Self::X11 => 1.0,
+        }
+    }
+
+    pub(crate) fn pointer_backend(&self) -> crate::input::PointerBackend {
+        match self {
+            Self::Wayland { .. } => crate::input::PointerBackend::Wayland,
+            Self::X11 => crate::input::PointerBackend::X11,
+        }
+    }
+
+    /// Winit binds this optional protocol internally. Query the registry so
+    /// capture starts confined when a Wayland compositor cannot deliver
+    /// relative motion for a locked pointer.
+    pub(crate) fn relative_pointer_available(&self) -> Option<bool> {
+        match self {
+            Self::Wayland {
+                relative_pointer_available,
+                ..
+            } => *relative_pointer_available,
+            Self::X11 => None,
+        }
+    }
+
+    pub(crate) fn initial_capture_mode(&self) -> CursorGrabMode {
+        match self {
+            Self::Wayland {
+                relative_pointer_available: Some(false),
+                ..
+            }
+            | Self::X11 => CursorGrabMode::Confined,
+            Self::Wayland { .. } => CursorGrabMode::Locked,
         }
     }
 
@@ -121,6 +185,13 @@ impl SurfaceOwner {
                 Ok(Self::X11)
             }
             (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(window_handle)) => {
+                let relative_pointer_available = match wayland_relative_pointer_available() {
+                    Ok(available) => Some(available),
+                    Err(error) => {
+                        eprintln!("rusty-blox: {error}");
+                        None
+                    }
+                };
                 let egl = WaylandEglWindow::create(window_handle.surface, size.width, size.height)?;
                 let overlay = match crate::text_overlay::WaylandTextOverlay::create(
                     display.display.as_ptr(),
@@ -145,7 +216,11 @@ impl SurfaceOwner {
                 }
                 .map_err(|error| error.to_string())?;
                 roblox_runtime::graphics::install_surface(surface);
-                Ok(Self::Wayland { egl, overlay })
+                Ok(Self::Wayland {
+                    egl,
+                    overlay,
+                    relative_pointer_available,
+                })
             }
             (display, window) => Err(format!(
                 "unsupported winit handles: display {display:?}, window {window:?}; expected Xlib or Wayland"

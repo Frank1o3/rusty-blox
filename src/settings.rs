@@ -25,7 +25,11 @@ const LOG_CATEGORIES: &[(&str, &str, &str)] = &[
         "Shared objects requested, mapped, and dlopen'd",
     ),
     ("stubs", "Stubs", "Calls handled by compatibility stubs"),
-    ("input", "Input", "Keyboard, mouse, and controller events"),
+    (
+        "input",
+        "Input",
+        "Pointer ownership transitions, motion source selection, and input events",
+    ),
     ("webview", "WebView", "Roblox embedded browser bridge"),
     ("session", "Sessions", "Saved login and session activity"),
 ];
@@ -45,6 +49,10 @@ const GL_SWAP_INTERVALS: &[(&str, &str)] = &[
     ("off", "Off (0)"),
     ("on", "On (1)"),
     ("adaptive", "Adaptive (-1, if supported)"),
+];
+const MOUSE_ACCELERATION: &[(&str, &str)] = &[
+    ("unaccelerated", "Unaccelerated relative motion"),
+    ("system", "System accelerated where available"),
 ];
 const THEME_MODES: &[(&str, &str)] = &[("system", "System"), ("dark", "Dark"), ("light", "Light")];
 const THEME_PRESETS: &[(&str, &str)] = &[
@@ -249,6 +257,8 @@ pub(crate) struct Settings {
     pub session: Option<String>,
     pub log_categories: Vec<String>,
     pub wasd_last_pressed: bool,
+    pub mouse_acceleration: String,
+    pub mouse_sensitivity: f64,
     pub disabled_fast_flags: Vec<String>,
     pub theme_mode: String,
     pub theme_preset: String,
@@ -276,6 +286,8 @@ impl Default for Settings {
             session: None,
             log_categories: vec!["base".into(), "runtime".into()],
             wasd_last_pressed: false,
+            mouse_acceleration: "unaccelerated".into(),
+            mouse_sensitivity: 1.0,
             disabled_fast_flags: Vec::new(),
             theme_mode: "dark".into(),
             theme_preset: "default".into(),
@@ -1023,6 +1035,29 @@ pub(crate) fn run_ui() -> Result<bool, String> {
         wasd_last_pressed.set_active(settings.wasd_last_pressed);
         settings_page.append(&wasd_last_pressed);
 
+        let mouse_input_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        mouse_input_card.add_css_class("launcher-card");
+        let mouse_input_heading = gtk::Label::new(Some("Mouse input"));
+        mouse_input_heading.add_css_class("heading");
+        mouse_input_heading.set_halign(gtk::Align::Start);
+        mouse_input_card.append(&mouse_input_heading);
+        let mouse_acceleration = choice_dropdown(MOUSE_ACCELERATION, &settings.mouse_acceleration);
+        mouse_input_card.append(&labeled("Mouse acceleration", &mouse_acceleration));
+        let mouse_sensitivity =
+            gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.05, 4.0, 0.01);
+        mouse_sensitivity.set_value(settings.mouse_sensitivity.clamp(0.05, 4.0));
+        mouse_sensitivity.set_draw_value(true);
+        mouse_sensitivity.set_digits(2);
+        mouse_sensitivity.set_hexpand(true);
+        mouse_input_card.append(&labeled("Mouse sensitivity multiplier", &mouse_sensitivity));
+        let mouse_input_note = gtk::Label::new(Some(
+            "This multiplier affects captured relative movement. System accelerated relative deltas are not exposed by Winit on the current Wayland and X11 backends; camera look therefore uses unaccelerated input when that source is selected. The setting never changes desktop mouse preferences.",
+        ));
+        mouse_input_note.set_wrap(true);
+        mouse_input_note.set_halign(gtk::Align::Start);
+        mouse_input_card.append(&mouse_input_note);
+        settings_page.append(&mouse_input_card);
+
         let native_backends = gtk::Label::new(Some(
             "JNI and ELF loading use the Rust implementations.",
         ));
@@ -1225,6 +1260,8 @@ pub(crate) fn run_ui() -> Result<bool, String> {
         let accent_for_settings = theme_accent.clone();
         let animations_for_settings = animations.clone();
         let acceleration_for_settings = hardware_acceleration.clone();
+        let mouse_acceleration_for_save = mouse_acceleration.clone();
+        let mouse_sensitivity_for_save = mouse_sensitivity.clone();
         save_button.connect_clicked(move |_| {
             let value = Settings {
                 gamemode: gamemode.is_active(),
@@ -1263,6 +1300,13 @@ pub(crate) fn run_ui() -> Result<bool, String> {
                     .map(|(id, _)| id.clone())
                     .collect(),
                 wasd_last_pressed: wasd_last_pressed.is_active(),
+                mouse_acceleration: selected_choice_id(
+                    &mouse_acceleration_for_save,
+                    MOUSE_ACCELERATION,
+                )
+                .unwrap_or("unaccelerated")
+                .to_owned(),
+                mouse_sensitivity: mouse_sensitivity_for_save.value().clamp(0.05, 4.0),
                 disabled_fast_flags: disabled_for_save.borrow().iter().cloned().collect(),
                 theme_mode: selected_choice_id(&mode_for_settings, THEME_MODES).unwrap_or("dark").to_owned(),
                 theme_preset: selected_choice_id(&preset_for_settings, THEME_PRESETS).unwrap_or("default").to_owned(),

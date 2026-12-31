@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::host_window::SurfaceOwner;
+use crate::input::{
+    AppliedPointerCapture, CaptureAction, HostCursorVisibility, InputRoutingMode, InputState,
+    MotionSource, MouseAcceleration, PointerBackend,
+};
 use crate::join_watchdog::{JoinWatchEvent, JoinWatchdog};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{DeviceEvent, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -13,7 +17,6 @@ use winit::platform::x11::{WindowAttributesExtX11, WindowType};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 const WINDOW_APP_ID: &str = "com.franka1oa3.rusty-blox";
-const WAYLAND_RAW_MOTION_PROBE: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct InputNatives {
@@ -34,16 +37,14 @@ pub(crate) struct ClientApp {
     gamepad: Option<crate::gamepad::GamepadHost>,
     game_activity: Option<i64>,
     failure: Option<String>,
-    cursor: (f32, f32),
+    cursor: (f64, f64),
     modifiers: ModifiersState,
-    cursor_locked: bool,
-    cursor_raw_motion: bool,
-    cursor_raw_motion_probe_deadline: Option<Instant>,
-    last_mouse_button_at: Option<Instant>,
+    input_state: InputState,
     cursor_rebase_pending: bool,
     pressed_mouse_buttons: HashSet<i32>,
-    window_focused: bool,
-    cursor_inside: bool,
+    cursor_visible_applied: Option<bool>,
+    input_diagnostics: bool,
+    last_motion_source: Option<MotionSource>,
     textbox_focused: bool,
     text_generation: Option<u32>,
     text_value: String,
@@ -58,23 +59,10 @@ pub(crate) struct ClientApp {
     webview: Option<crate::webview::WebViewHost>,
     join_watchdog: JoinWatchdog,
     next_join_watchdog_poll: Instant,
+    next_host_maintenance: Instant,
 }
 
 impl ClientApp {
-    fn forward_locked_mouse_move(&self, position: (f32, f32), delta: (f32, f32)) {
-        let Some(native) = self.input_natives.mouse_move else {
-            return;
-        };
-        // SAFETY: this is the live mouse-move export from the loaded engine.
-        if let Err(error) = unsafe {
-            roblox_runtime::jni::game_activity::pass_mouse_move(
-                native, position.0, position.1, delta.0, delta.1,
-            )
-        } {
-            eprintln!("rusty-blox: locked mouse forwarding failed: {error}");
-        }
-    }
-
     pub(crate) fn new(
         config: roblox_runtime::RuntimeConfig,
         asset_dir: PathBuf,
@@ -85,6 +73,11 @@ impl ClientApp {
             .session
             .as_ref()
             .map(|session| session.directory().to_path_buf());
+        let input_diagnostics = settings
+            .log_categories
+            .iter()
+            .any(|category| category == "input")
+            || crate::input::diagnostics_enabled_by_environment();
         Self {
             config: Some(config),
             asset_dir,
@@ -98,14 +91,12 @@ impl ClientApp {
             failure: None,
             cursor: (0.0, 0.0),
             modifiers: winit::keyboard::ModifiersState::empty(),
-            cursor_locked: false,
-            cursor_raw_motion: false,
-            cursor_raw_motion_probe_deadline: None,
-            last_mouse_button_at: None,
+            input_state: InputState::new(1, 1),
             cursor_rebase_pending: false,
             pressed_mouse_buttons: HashSet::new(),
-            window_focused: false,
-            cursor_inside: false,
+            cursor_visible_applied: None,
+            input_diagnostics,
+            last_motion_source: None,
             textbox_focused: false,
             text_generation: None,
             text_value: String::new(),
@@ -120,6 +111,7 @@ impl ClientApp {
             webview: None,
             join_watchdog: JoinWatchdog::default(),
             next_join_watchdog_poll: Instant::now(),
+            next_host_maintenance: Instant::now(),
         }
     }
 
@@ -199,9 +191,30 @@ impl ClientApp {
         let _ = window.request_inner_size(size);
         window.set_ime_allowed(true);
         let size = window.inner_size();
+        self.input_state.set_window_size(size.width, size.height);
+        self.input_state
+            .set_absolute_cursor((self.cursor.0, self.cursor.1));
+        self.cursor_visible_applied = Some(true);
         let owner = crate::host_window::SurfaceOwner::install(&window, size)?;
         self.window = Some(window);
         self.surface_owner = Some(owner);
+        if self.input_diagnostics {
+            let relative = self
+                .surface_owner
+                .as_ref()
+                .map(|owner| match owner.relative_pointer_available() {
+                    Some(true) => "available",
+                    Some(false) => "unavailable",
+                    None if owner.pointer_backend() == PointerBackend::Wayland => "not reported",
+                    None => "not applicable",
+                })
+                .unwrap_or("unknown");
+            eprintln!(
+                "[input] backend initialized backend={:?} relative_pointer={relative}",
+                self.pointer_backend(),
+            );
+        }
+        self.log_motion_source_change("window backend initialized");
         let config = self
             .config
             .take()
@@ -327,71 +340,76 @@ impl winit::application::ApplicationHandler for ClientApp {
                 event_loop.exit();
             }
             WindowEvent::Focused(focused) => {
-                self.window_focused = focused;
-                if !focused {
+                let was_focused = self.input_state.focused();
+                let previous_route = self.input_state.routing();
+                if was_focused && !focused {
                     self.clear_movement_keys(event_loop);
                     self.clear_forwarded_keys(event_loop);
                     self.clear_mouse_buttons(event_loop);
                 }
-                if !focused && self.cursor_locked {
-                    if let Some(window) = self.window.as_ref() {
-                        let _ = window.set_cursor_grab(CursorGrabMode::None);
-                    }
-                    self.cursor_locked = false;
-                    self.cursor_raw_motion = false;
-                    self.cursor_rebase_pending = true;
+                self.input_state.set_focus(focused);
+                if was_focused != focused {
+                    self.log_input_transition(if focused {
+                        "window focus restored"
+                    } else {
+                        "window focus lost"
+                    });
                 }
+                self.reconcile_pointer_capture(event_loop, "window focus changed");
+                self.log_route_change(previous_route, "window focus changed");
                 self.update_system_cursor_visibility();
             }
-            WindowEvent::CursorEntered { .. } => {
-                self.cursor_inside = true;
-                self.update_system_cursor_visibility();
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.cursor_inside = false;
-                self.update_system_cursor_visibility();
-            }
+            WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } => {}
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
-                let next = (position.x as f32, position.y as f32);
+                let next = (position.x, position.y);
+                let delta = (next.0 - self.cursor.0, next.1 - self.cursor.1);
+                self.cursor = next;
+                self.input_state.set_absolute_cursor(next);
                 if self.cursor_rebase_pending {
-                    self.cursor = next;
                     self.cursor_rebase_pending = false;
                     return;
                 }
-                let delta = (next.0 - self.cursor.0, next.1 - self.cursor.1);
-                self.cursor = next;
-                if !self.cursor_locked || !self.cursor_raw_motion {
-                    self.forward_mouse_move(next, delta, event_loop);
+                match self.motion_source() {
+                    MotionSource::AbsolutePointer => {
+                        self.forward_mouse_move(next, delta, event_loop);
+                    }
+                    MotionSource::CursorMovedAccelerated => {
+                        let delta = (
+                            delta.0 * self.mouse_sensitivity(),
+                            delta.1 * self.mouse_sensitivity(),
+                        );
+                        let position = match self.input_state.routing() {
+                            InputRoutingMode::CameraLook => self.input_state.mouse_position(),
+                            InputRoutingMode::VirtualUiPointer => {
+                                self.input_state.move_virtual_cursor(delta)
+                            }
+                            InputRoutingMode::FreePointer => next,
+                        };
+                        self.forward_mouse_move(position, delta, event_loop);
+                    }
+                    MotionSource::RelativeUnaccelerated
+                    | MotionSource::RelativeUnacceleratedFallback => {}
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if let Some(button) = android_mouse_button(button) {
                     let down = state == ElementState::Pressed;
-                    if down {
-                        self.last_mouse_button_at = Some(Instant::now());
-                    }
-                    if down
-                        && self.cursor_locked
-                        && matches!(
-                            self.surface_owner.as_ref(),
-                            Some(SurfaceOwner::Wayland { .. })
-                        )
-                    {
-                        // Recheck raw delivery after a click such as ADS. A
-                        // compositor can accept the lock while omitting the
-                        // relative-pointer protocol, which otherwise leaves
-                        // the hidden cursor with no motion events at all.
-                        self.cursor_raw_motion = false;
-                        self.cursor_raw_motion_probe_deadline =
-                            Some(Instant::now() + WAYLAND_RAW_MOTION_PROBE);
-                    }
                     let should_forward = if down {
                         self.pressed_mouse_buttons.insert(button)
                     } else {
                         self.pressed_mouse_buttons.remove(&button)
                     };
                     if should_forward {
+                        if self.input_diagnostics {
+                            eprintln!(
+                                "[input] mouse button event button={button:?} down={down} game_request={} desired={:?} applied={:?} route={:?}",
+                                self.input_state.game_requests_capture(),
+                                self.input_state.desired_ownership(),
+                                self.input_state.applied_capture(),
+                                self.input_state.routing(),
+                            );
+                        }
                         let position = self.mouse_position();
                         self.forward_mouse_button(position, down, button, event_loop);
                     }
@@ -402,7 +420,7 @@ impl winit::application::ApplicationHandler for ClientApp {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(position) => (position.y / 40.0) as f32,
                 };
-                self.forward_mouse_wheel(self.cursor, vertical, event_loop);
+                self.forward_mouse_wheel(self.input_state.mouse_position(), vertical, event_loop);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
@@ -493,6 +511,7 @@ impl winit::application::ApplicationHandler for ClientApp {
             WindowEvent::Ime(Ime::Commit(text)) => self.commit_text(&text),
             WindowEvent::Ime(Ime::Enabled) => self.update_ime_cursor_area(),
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
+                self.input_state.set_window_size(size.width, size.height);
                 let Some(owner) = &self.surface_owner else {
                     return;
                 };
@@ -575,21 +594,27 @@ impl winit::application::ApplicationHandler for ClientApp {
             }
         }
         if self.game_activity.is_some() {
-            self.observe_join_progress();
-            let _ = roblox_runtime::android::looper::poll_for_current_thread(0);
             if let Some(gamepad) = &mut self.gamepad {
                 gamepad.poll();
             }
-            self.refresh_text_focus();
-            self.sync_text_overlay();
-            self.sync_cursor_lock(event_loop);
-            self.fallback_if_wayland_raw_motion_missing();
-            if let Some(engine) = &self.engine
-                && let Some(session_dir) = &self.session_dir
-            {
-                roblox_runtime::session::flush_if_due(engine, session_dir);
+            // An active gamepad needs an 8 ms input poll. Keep the other host
+            // maintenance at its normal 16 ms cadence so controller support
+            // does not double JNI, text-overlay, session, and GC polling.
+            let now = Instant::now();
+            if now >= self.next_host_maintenance {
+                self.next_host_maintenance = now + Duration::from_millis(16);
+                self.observe_join_progress();
+                let _ = roblox_runtime::android::looper::poll_for_current_thread(0);
+                self.refresh_text_focus();
+                self.sync_text_overlay();
+                self.sync_cursor_lock(event_loop);
+                if let Some(engine) = &self.engine
+                    && let Some(session_dir) = &self.session_dir
+                {
+                    roblox_runtime::session::flush_if_due(engine, session_dir);
+                }
+                roblox_runtime::gc_if_due();
             }
-            roblox_runtime::gc_if_due();
         }
         // This is a host maintenance/input-pump deadline, not a frame
         // scheduler. The runtime does not currently expose a render tick to
@@ -606,36 +631,42 @@ impl winit::application::ApplicationHandler for ClientApp {
 
     fn device_event(
         &mut self,
-        _event_loop: &ActiveEventLoop,
+        event_loop: &ActiveEventLoop,
         _device_id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
-        if !self.cursor_locked
-            || !self.window_focused
-            || (!self.cursor_raw_motion && self.cursor_raw_motion_probe_deadline.is_none())
-        {
+        if !self.input_state.focused() || !self.input_state.applied_capture().is_active() {
             return;
         }
-        if let DeviceEvent::MouseMotion { delta } = event {
-            if self.cursor_raw_motion_probe_deadline.is_some() {
-                eprintln!("rusty-blox: Wayland relative mouse motion is active");
-            }
-            self.cursor_raw_motion = true;
-            self.cursor_raw_motion_probe_deadline = None;
-            let Some(window) = self.window.as_ref() else {
-                return;
-            };
-            let size = window.inner_size();
-            let position = (size.width as f32 / 2.0, size.height as f32 / 2.0);
-            let scale = self
-                .surface_owner
-                .as_ref()
-                .map_or(1.0, |owner| owner.raw_mouse_scale(window.scale_factor()));
-            self.forward_locked_mouse_move(
-                position,
-                (delta.0 as f32 * scale, delta.1 as f32 * scale),
+        let DeviceEvent::MouseMotion { delta } = event else {
+            return;
+        };
+        if !matches!(
+            self.motion_source(),
+            MotionSource::RelativeUnaccelerated | MotionSource::RelativeUnacceleratedFallback
+        ) {
+            return;
+        }
+        if self.input_state.note_relative_motion() && self.input_diagnostics {
+            eprintln!(
+                "[input] relative motion delivery observed backend={:?} selected={:?}",
+                self.pointer_backend(),
+                self.motion_source(),
             );
         }
+        let scale = self.window.as_ref().map_or(1.0, |window| {
+            self.surface_owner
+                .as_ref()
+                .map_or(1.0, |owner| owner.raw_mouse_scale(window.scale_factor()))
+        });
+        let sensitivity = self.mouse_sensitivity();
+        let delta = (delta.0 * scale * sensitivity, delta.1 * scale * sensitivity);
+        let position = match self.input_state.routing() {
+            InputRoutingMode::CameraLook => self.input_state.mouse_position(),
+            InputRoutingMode::VirtualUiPointer => self.input_state.move_virtual_cursor(delta),
+            InputRoutingMode::FreePointer => return,
+        };
+        self.forward_mouse_move(position, delta, event_loop);
     }
 }
 
@@ -907,9 +938,13 @@ impl ClientApp {
     }
 
     fn sync_cursor_lock(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(window) = self.window.as_ref() else {
+        let previous_route = self.input_state.routing();
+        self.input_state.set_textbox_focus(self.textbox_focused);
+        self.log_route_change(previous_route, "Roblox text focus changed");
+        self.log_motion_source_change("input routing updated");
+        if self.window.is_none() {
             return;
-        };
+        }
         let Some(native) = self.engine.as_ref().and_then(|engine| {
             engine.symbol(
                 "Java_com_roblox_engine_jni_NativeInputInterface_nativeGetMainWindowIsMouseLockedCenter",
@@ -924,105 +959,206 @@ impl ClientApp {
                 "com/roblox/engine/jni/NativeInputInterface",
             )
         } {
-            Ok(wants_lock) => wants_lock && self.window_focused,
+            Ok(wants_lock) => wants_lock,
             Err(error) => {
                 eprintln!("rusty-blox: read Roblox mouse lock request failed: {error}");
                 return;
             }
         };
-        if wants_lock == self.cursor_locked {
-            return;
-        }
-
-        if wants_lock {
-            match window.set_cursor_grab(CursorGrabMode::Locked) {
-                Ok(()) => {
-                    self.cursor_locked = true;
-                    let probing_wayland = matches!(
-                        self.surface_owner.as_ref(),
-                        Some(SurfaceOwner::Wayland { .. })
-                    ) && self
-                        .last_mouse_button_at
-                        .is_some_and(|pressed| pressed.elapsed() <= WAYLAND_RAW_MOTION_PROBE);
-                    self.cursor_raw_motion = !probing_wayland;
-                    self.cursor_raw_motion_probe_deadline =
-                        probing_wayland.then(|| Instant::now() + WAYLAND_RAW_MOTION_PROBE);
-                    self.cursor_rebase_pending = true;
-                    self.update_system_cursor_visibility();
-                    eprintln!("rusty-blox: cursor captured by Roblox");
-                }
-                Err(locked_error) => match window.set_cursor_grab(CursorGrabMode::Confined) {
-                    Ok(()) => {
-                        self.cursor_locked = true;
-                        self.cursor_raw_motion = false;
-                        self.cursor_raw_motion_probe_deadline = None;
-                        self.cursor_rebase_pending = true;
-                        self.update_system_cursor_visibility();
-                        eprintln!(
-                            "rusty-blox: cursor confined by Roblox; using cursor-move fallback ({locked_error})"
-                        );
-                    }
-                    Err(confined_error) => eprintln!(
-                        "rusty-blox: cursor capture failed: locked: {locked_error}; confined: {confined_error}"
-                    ),
-                },
-            }
-        } else {
-            if let Err(error) = window.set_cursor_grab(CursorGrabMode::None) {
-                eprintln!("rusty-blox: cursor release failed: {error}");
-            }
-            self.cursor_locked = false;
-            self.cursor_raw_motion = false;
-            self.cursor_raw_motion_probe_deadline = None;
-            self.cursor_rebase_pending = true;
+        let old_request = self.input_state.game_requests_capture();
+        if old_request && !wants_lock {
             self.clear_mouse_buttons(event_loop);
-            self.update_system_cursor_visibility();
-            eprintln!("rusty-blox: cursor released by Roblox");
         }
+        let previous_route = self.input_state.routing();
+        self.input_state.set_game_capture_request(wants_lock);
+        self.reconcile_pointer_capture(event_loop, "Roblox pointer ownership request changed");
+        if old_request != wants_lock {
+            self.log_input_transition(if wants_lock {
+                "Roblox requested pointer capture"
+            } else {
+                "Roblox requested a free pointer"
+            });
+        }
+        self.log_route_change(previous_route, "Roblox pointer ownership request changed");
+        self.update_system_cursor_visibility();
     }
 
-    /// Some Wayland compositors provide pointer constraints but not the
-    /// optional relative-pointer protocol. Winit can still report a
-    /// successful lock in that case, although no relative `DeviceEvent`s
-    /// will arrive and the locked pointer cannot generate useful
-    /// `CursorMoved` events. After a click probes raw delivery, fall back to
-    /// confinement so absolute motion remains available instead of leaving
-    /// Roblox with a dead camera.
-    fn fallback_if_wayland_raw_motion_missing(&mut self) {
-        let Some(deadline) = self.cursor_raw_motion_probe_deadline else {
+    fn reconcile_pointer_capture(&mut self, _event_loop: &ActiveEventLoop, reason: &str) {
+        let Some(action) = self.input_state.take_capture_action() else {
             return;
         };
-        if Instant::now() < deadline || !self.cursor_locked || self.cursor_raw_motion {
-            return;
-        }
         let Some(window) = self.window.as_ref() else {
-            self.cursor_raw_motion_probe_deadline = None;
+            if action == CaptureAction::Acquire {
+                self.input_state.capture_failed();
+            }
             return;
         };
-        match window.set_cursor_grab(CursorGrabMode::Confined) {
-            Ok(()) => {
-                self.cursor_raw_motion = false;
-                self.cursor_raw_motion_probe_deadline = None;
+        match action {
+            CaptureAction::Acquire => {
                 self.cursor_rebase_pending = true;
-                eprintln!(
-                    "rusty-blox: Wayland supplied no relative mouse motion after pointer lock; using confined cursor movement"
-                );
+                let preferred_mode = self
+                    .surface_owner
+                    .as_ref()
+                    .map(SurfaceOwner::initial_capture_mode)
+                    .unwrap_or(CursorGrabMode::Confined);
+                match window.set_cursor_grab(preferred_mode) {
+                    Ok(()) => {
+                        self.input_state.capture_acquired(match preferred_mode {
+                            CursorGrabMode::Locked => AppliedPointerCapture::Locked,
+                            CursorGrabMode::Confined => AppliedPointerCapture::Confined,
+                            CursorGrabMode::None => unreachable!("capture cannot prefer None"),
+                        });
+                        self.log_confined_capture_reason(preferred_mode);
+                        if self.input_diagnostics {
+                            self.log_input_transition(reason);
+                        }
+                    }
+                    Err(preferred_error) if preferred_mode == CursorGrabMode::Locked => {
+                        match window.set_cursor_grab(CursorGrabMode::Confined) {
+                            Ok(()) => {
+                                self.input_state
+                                    .capture_acquired(AppliedPointerCapture::Confined);
+                                if self.input_diagnostics {
+                                    eprintln!(
+                                        "[input] backend fallback: locked capture failed ({preferred_error}); confined capture applied"
+                                    );
+                                    self.log_input_transition(reason);
+                                }
+                            }
+                            Err(confined_error) => {
+                                self.input_state.capture_failed();
+                                eprintln!(
+                                    "rusty-blox: pointer capture failed: locked: {preferred_error}; confined: {confined_error}"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.input_state.capture_failed();
+                        eprintln!("rusty-blox: pointer capture failed: {error}");
+                    }
+                }
+                self.log_motion_source_change("pointer capture applied");
+                self.update_system_cursor_visibility();
             }
-            Err(error) => {
-                self.cursor_raw_motion_probe_deadline = None;
-                eprintln!("rusty-blox: Wayland confined-pointer fallback failed: {error}");
+            CaptureAction::Release => {
+                match window.set_cursor_grab(CursorGrabMode::None) {
+                    Ok(()) => {
+                        self.input_state.capture_released();
+                        self.cursor_rebase_pending = true;
+                        if self.input_diagnostics {
+                            self.log_input_transition(reason);
+                        }
+                    }
+                    Err(error) => {
+                        self.input_state.capture_release_failed();
+                        self.cursor_rebase_pending = true;
+                        eprintln!("rusty-blox: pointer release failed: {error}");
+                    }
+                }
+                self.log_motion_source_change("pointer capture released");
+                self.update_system_cursor_visibility();
             }
         }
     }
 
-    fn mouse_position(&self) -> (f32, f32) {
-        if self.cursor_locked
-            && let Some(window) = self.window.as_ref()
-        {
-            let size = window.inner_size();
-            return (size.width as f32 / 2.0, size.height as f32 / 2.0);
+    fn log_route_change(&mut self, previous: InputRoutingMode, reason: &str) {
+        if previous != self.input_state.routing() && self.input_diagnostics {
+            self.log_input_transition(reason);
+            self.log_motion_source_change(reason);
         }
-        self.cursor
+    }
+
+    fn log_confined_capture_reason(&self, mode: CursorGrabMode) {
+        if mode != CursorGrabMode::Confined || !self.input_diagnostics {
+            return;
+        }
+        let detail = match self.surface_owner.as_ref() {
+            Some(owner) if owner.pointer_backend() == PointerBackend::X11 => {
+                "Winit X11 has no Locked mode; confined capture uses XI2 relative motion"
+            }
+            Some(owner) if owner.relative_pointer_available() == Some(false) => {
+                "Wayland relative-pointer protocol unavailable; using confined cursor-motion fallback"
+            }
+            _ => "backend selected confined pointer capture",
+        };
+        eprintln!("[input] backend capture mode: {detail}");
+    }
+
+    fn log_input_transition(&self, reason: &str) {
+        if !self.input_diagnostics {
+            return;
+        }
+        let (acquired, released) = self.input_state.counts();
+        eprintln!(
+            "[input] transition reason={reason:?} focused={} game_request={} desired={:?} applied={:?} route={:?} host_cursor={:?} capture_acquisitions={acquired} capture_releases={released}",
+            self.input_state.focused(),
+            self.input_state.game_requests_capture(),
+            self.input_state.desired_ownership(),
+            self.input_state.applied_capture(),
+            self.input_state.routing(),
+            self.input_state.cursor_visibility(),
+        );
+    }
+
+    fn log_motion_source_change(&mut self, reason: &str) {
+        let source = self.motion_source();
+        if self.last_motion_source == Some(source) {
+            return;
+        }
+        self.last_motion_source = Some(source);
+        if !self.input_diagnostics {
+            return;
+        }
+        let relative_available = self
+            .surface_owner
+            .as_ref()
+            .map(|owner| match owner.relative_pointer_available() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None if owner.pointer_backend() == PointerBackend::Wayland => "unknown",
+                None => "not-applicable",
+            })
+            .unwrap_or("unknown");
+        eprintln!(
+            "[input] motion source changed reason={reason:?} route={:?} selected={source:?} backend={:?} wayland_relative_pointer={relative_available} acceleration={:?} sensitivity={:.3}",
+            self.input_state.routing(),
+            self.pointer_backend(),
+            self.mouse_acceleration(),
+            self.mouse_sensitivity(),
+        );
+    }
+
+    fn pointer_backend(&self) -> PointerBackend {
+        self.surface_owner
+            .as_ref()
+            .map_or(PointerBackend::Other, SurfaceOwner::pointer_backend)
+    }
+
+    fn motion_source(&self) -> MotionSource {
+        self.input_state.motion_source(
+            self.pointer_backend(),
+            self.mouse_acceleration(),
+            self.surface_owner
+                .as_ref()
+                .and_then(SurfaceOwner::relative_pointer_available),
+        )
+    }
+
+    fn mouse_acceleration(&self) -> MouseAcceleration {
+        if self.settings.mouse_acceleration == "system" {
+            MouseAcceleration::SystemAccelerated
+        } else {
+            MouseAcceleration::Unaccelerated
+        }
+    }
+
+    fn mouse_sensitivity(&self) -> f64 {
+        self.settings.mouse_sensitivity.clamp(0.05, 4.0)
+    }
+
+    fn mouse_position(&self) -> (f64, f64) {
+        self.input_state.mouse_position()
     }
 
     fn clear_mouse_buttons(&mut self, event_loop: &ActiveEventLoop) {
@@ -1033,27 +1169,31 @@ impl ClientApp {
         }
     }
 
-    fn update_system_cursor_visibility(&self) {
-        if let Some(window) = self.window.as_ref() {
-            // Roblox draws its own pointer. Hide the host pointer over or while
-            // focused on the game window, including when Roblox releases grab.
-            window.set_cursor_visible(
-                !(self.window_focused || self.cursor_inside || self.cursor_locked),
-            );
+    fn update_system_cursor_visibility(&mut self) {
+        let visible = self.input_state.cursor_visibility() == HostCursorVisibility::Visible;
+        if self.cursor_visible_applied != Some(visible) {
+            if let Some(window) = self.window.as_ref() {
+                window.set_cursor_visible(visible);
+            }
+            self.cursor_visible_applied = Some(visible);
         }
     }
 
     fn forward_mouse_move(
         &mut self,
-        position: (f32, f32),
-        delta: (f32, f32),
+        position: (f64, f64),
+        delta: (f64, f64),
         event_loop: &ActiveEventLoop,
     ) {
         let result = self.input_natives.mouse_move.map(|native| {
             // SAFETY: this export belongs to the live engine library.
             unsafe {
                 roblox_runtime::jni::game_activity::pass_mouse_move(
-                    native, position.0, position.1, delta.0, delta.1,
+                    native,
+                    position.0 as f32,
+                    position.1 as f32,
+                    delta.0 as f32,
+                    delta.1 as f32,
                 )
             }
         });
@@ -1062,7 +1202,7 @@ impl ClientApp {
 
     fn forward_mouse_button(
         &mut self,
-        position: (f32, f32),
+        position: (f64, f64),
         down: bool,
         button: i32,
         event_loop: &ActiveEventLoop,
@@ -1071,7 +1211,11 @@ impl ClientApp {
             // SAFETY: this export belongs to the live engine library.
             unsafe {
                 roblox_runtime::jni::game_activity::pass_mouse_button(
-                    native, position.0, position.1, down, button,
+                    native,
+                    position.0 as f32,
+                    position.1 as f32,
+                    down,
+                    button,
                 )
             }
         });
@@ -1080,7 +1224,7 @@ impl ClientApp {
 
     fn forward_mouse_wheel(
         &mut self,
-        position: (f32, f32),
+        position: (f64, f64),
         delta: f32,
         event_loop: &ActiveEventLoop,
     ) {
@@ -1088,7 +1232,10 @@ impl ClientApp {
             // SAFETY: this export belongs to the live engine library.
             unsafe {
                 roblox_runtime::jni::game_activity::pass_mouse_wheel(
-                    native, position.0, position.1, delta,
+                    native,
+                    position.0 as f32,
+                    position.1 as f32,
+                    delta,
                 )
             }
         });
